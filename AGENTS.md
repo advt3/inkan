@@ -4,8 +4,9 @@ Navigation map for this repository. Keep this file under 100 lines; put stage pr
 
 ## Commands
 
-- **Test:** `<test command>`
-- **Lint / Typecheck:** `<lint command>`
+- **Install:** `task install` (`go install ./ctl/cmd/certctl`)
+- **Test:** `task test` (`go test ./core/... ./ctl/...`)
+- **Lint / Typecheck:** `task check` (`gofmt -l .` must be empty, `go vet ./core/... ./ctl/...`)
 - **Validate plan:** `sdlctl validate <plan>`
 - **Check build:** `sdlctl check <plan>`
 

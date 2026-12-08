@@ -1,0 +1,18 @@
+version: "3"
+
+tasks:
+  test:
+    desc: Run all Go tests across workspace modules
+    cmds:
+      - go test -v -count=1 ./core/... ./ctl/...
+
+  check:
+    desc: Check formatting and run go vet across workspace modules
+    cmds:
+      - test -z "$(gofmt -l .)"
+      - go vet ./core/... ./ctl/...
+
+  install:
+    desc: Install certctl binary
+    cmds:
+      - go install ./ctl/cmd/certctl
