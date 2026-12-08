@@ -10,6 +10,7 @@ import (
 
 	"github.com/advt3/inkan/core/audit"
 	"github.com/advt3/inkan/core/certs"
+	"github.com/advt3/inkan/core/pki"
 	"github.com/advt3/inkan/core/store"
 	"github.com/alecthomas/kong"
 )
@@ -17,11 +18,18 @@ import (
 type runtimeDeps struct {
 	newStore func(lookup store.LookupEnv) store.Store
 	lookup   store.LookupEnv
+	runner   certs.CommandRunner
 	stdout   io.Writer
 	stderr   io.Writer
 }
 
 type cliRoot struct {
+	CA struct {
+		Init               caInitCmd               `cmd:"" name:"init" help:"Create a self-signed Root CA in 1Password."`
+		IssueIntermediate  caIssueIntermediateCmd  `cmd:"" name:"issue-intermediate" help:"Issue an intermediate CA signed by a Root CA."`
+		RotateIntermediate caRotateIntermediateCmd `cmd:"" name:"rotate-intermediate" help:"Rotate an intermediate CA by issuing a replacement."`
+		Install            caInstallCmd            `cmd:"" name:"install" help:"Install a Root CA certificate into the OS trust store."`
+	} `cmd:"" help:"Certificate authority operations."`
 	Server struct {
 		Issue serverIssueCmd `cmd:"" help:"Issue a server TLS certificate."`
 	} `cmd:"" help:"Server certificate operations."`
@@ -31,6 +39,47 @@ type cliRoot struct {
 	Fetch  fetchCmd  `cmd:"" help:"Fetch a leaf bundle from 1Password to a local directory."`
 	Status statusCmd `cmd:"" help:"Inspect a leaf certificate."`
 }
+
+type caInitCmd struct {
+	CN   string `required:"" name:"cn" help:"Root CA Common Name."`
+	Out  string `required:"" name:"out" help:"Output destination (op://vault/item)."`
+	Days int    `default:"7300" name:"days" help:"Validity period in days."`
+}
+
+type caIssueIntermediateCmd struct {
+	Issuer string   `required:"" name:"issuer" help:"Root CA reference (op://vault/item)."`
+	CN     string   `required:"" name:"cn" help:"Intermediate CA Common Name."`
+	EKU    []string `required:"" name:"eku" help:"Extended Key Usage (serverAuth, clientAuth, codeSigning)."`
+	Out    string   `required:"" name:"out" help:"Output destination (op://vault/item)."`
+	Days   int      `default:"1825" name:"days" help:"Validity period in days."`
+}
+
+type caRotateIntermediateCmd struct {
+	Issuer string `required:"" name:"issuer" help:"Root CA reference (op://vault/item)."`
+	From   string `required:"" name:"from" help:"Existing intermediate CA reference (op://vault/item)."`
+	Out    string `required:"" name:"out" help:"Output destination (op://vault/item)."`
+	Days   int    `default:"1825" name:"days" help:"Validity period in days."`
+}
+
+type caInstallCmd struct {
+	Ref      string `required:"" name:"ref" help:"CA reference (op://vault/item or local .crt path)."`
+	TrustDir string `name:"trust-dir" help:"Override Linux CA trust directory."`
+}
+
+// Validate rejects non-positive --days before any store access.
+func (c *caInitCmd) Validate() error { return validateDays(c.Days) }
+
+// Validate rejects non-positive --days and unknown --eku before any store access.
+func (c *caIssueIntermediateCmd) Validate() error {
+	if err := validateDays(c.Days); err != nil {
+		return err
+	}
+	_, err := pki.ParseEKUs(c.EKU)
+	return err
+}
+
+// Validate rejects non-positive --days before any store access.
+func (c *caRotateIntermediateCmd) Validate() error { return validateDays(c.Days) }
 
 type serverIssueCmd struct {
 	Issuer string   `required:"" name:"issuer" help:"Issuer CA reference (op://vault/item)."`
@@ -107,6 +156,52 @@ func run(args []string, deps runtimeDeps) int {
 	st := deps.newStore(deps.lookup)
 
 	switch kctx.Command() {
+	case "ca init":
+		svc := certs.NewService(st, nil, nil)
+		res, err := svc.InitRootCA(ctx, certs.InitRootCARequest{
+			CN:     cli.CA.Init.CN,
+			OutRef: cli.CA.Init.Out,
+			Days:   cli.CA.Init.Days,
+		})
+		if err != nil {
+			fmt.Fprintln(deps.stderr, err)
+			return 1
+		}
+		fmt.Fprintf(deps.stdout, "serial=%s ref=%s not_after=%s\n", res.Serial, res.Ref, res.NotAfter.Format(time.RFC3339))
+	case "ca issue-intermediate":
+		svc := certs.NewService(st, nil, nil)
+		res, err := svc.IssueIntermediateCA(ctx, certs.IssueIntermediateCARequest{
+			IssuerRef: cli.CA.IssueIntermediate.Issuer,
+			CN:        cli.CA.IssueIntermediate.CN,
+			EKUs:      cli.CA.IssueIntermediate.EKU,
+			OutRef:    cli.CA.IssueIntermediate.Out,
+			Days:      cli.CA.IssueIntermediate.Days,
+		})
+		if err != nil {
+			fmt.Fprintln(deps.stderr, err)
+			return 1
+		}
+		fmt.Fprintf(deps.stdout, "serial=%s ref=%s not_after=%s\n", res.Serial, res.Ref, res.NotAfter.Format(time.RFC3339))
+	case "ca rotate-intermediate":
+		svc := certs.NewService(st, nil, nil)
+		res, err := svc.RotateIntermediateCA(ctx, certs.RotateIntermediateCARequest{
+			IssuerRef: cli.CA.RotateIntermediate.Issuer,
+			FromRef:   cli.CA.RotateIntermediate.From,
+			OutRef:    cli.CA.RotateIntermediate.Out,
+			Days:      cli.CA.RotateIntermediate.Days,
+		})
+		if err != nil {
+			fmt.Fprintln(deps.stderr, err)
+			return 1
+		}
+		fmt.Fprintf(deps.stdout, "serial=%s ref=%s not_after=%s\n", res.Serial, res.Ref, res.NotAfter.Format(time.RFC3339))
+	case "ca install":
+		svc := certs.NewService(st, nil, nil)
+		if err := svc.InstallCA(ctx, cli.CA.Install.Ref, deps.runner, cli.CA.Install.TrustDir); err != nil {
+			fmt.Fprintln(deps.stderr, err)
+			return 1
+		}
+		fmt.Fprintf(deps.stdout, "installed ref=%s\n", cli.CA.Install.Ref)
 	case "server issue":
 		svc := certs.NewService(st, nil, nil)
 		res, err := svc.IssueServer(ctx, certs.IssueServerRequest{

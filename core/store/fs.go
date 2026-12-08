@@ -21,6 +21,20 @@ func (s *FSStore) GetIssuer(_ context.Context, ref string) (*IssuerBundle, error
 	return nil, fmt.Errorf("cannot load issuer from local path %q: CA material requires op://", ref)
 }
 
+// PutIssuer is unsupported on the local filesystem so CA keys never touch disk.
+func (s *FSStore) PutIssuer(_ context.Context, ref string, _ IssuerBundle) error {
+	return fmt.Errorf("cannot store issuer to local path %q: CA material requires op://", ref)
+}
+
+// GetCAChain reads a CA certificate chain PEM from a local file path.
+func (s *FSStore) GetCAChain(_ context.Context, ref string) ([]byte, error) {
+	data, err := os.ReadFile(ref)
+	if err != nil {
+		return nil, fmt.Errorf("read CA chain %s: %w", ref, err)
+	}
+	return data, nil
+}
+
 // GetLeaf reads a certificate PEM from a local file path.
 func (s *FSStore) GetLeaf(_ context.Context, ref string) (*LeafBundle, error) {
 	data, err := os.ReadFile(ref)

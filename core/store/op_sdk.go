@@ -144,6 +144,82 @@ func (s *OpStore) GetIssuer(ctx context.Context, ref string) (*IssuerBundle, err
 	}, nil
 }
 
+// PutIssuer creates a new CA Secure Note item in 1Password with chain, key, and
+// a concealed password field in one section. Existing items are never overwritten.
+func (s *OpStore) PutIssuer(ctx context.Context, ref string, bundle IssuerBundle) error {
+	if len(bundle.ChainPEM) == 0 || len(bundle.KeyPEM) == 0 || len(bundle.Password) == 0 {
+		return errors.New("issuer bundle requires chain, key, and password")
+	}
+	vault, itemName, err := ParseOpRef(ref)
+	if err != nil {
+		return err
+	}
+	vaultID, err := s.client.ResolveVaultID(ctx, vault)
+	if err != nil {
+		return err
+	}
+	existing, err := s.client.GetItem(ctx, vaultID, itemName)
+	if err != nil {
+		return err
+	}
+	if existing != nil {
+		return fmt.Errorf("%w: %s", ErrAlreadyExists, ref)
+	}
+
+	sectionID := leafFileSection
+	_, err = s.client.CreateItem(ctx, onepassword.ItemCreateParams{
+		Category: onepassword.ItemCategorySecureNote,
+		VaultID:  vaultID,
+		Title:    itemName,
+		Sections: []onepassword.ItemSection{{ID: sectionID, Title: "Certificate"}},
+		Fields: []onepassword.ItemField{
+			{
+				ID:        "password",
+				Title:     "password",
+				SectionID: &sectionID,
+				FieldType: onepassword.ItemFieldTypeConcealed,
+				Value:     string(bundle.Password),
+			},
+		},
+		Files: []onepassword.FileCreateParams{
+			{Name: "chain.crt", Content: bundle.ChainPEM, SectionID: sectionID, FieldID: "chain"},
+			{Name: "key.pem", Content: bundle.KeyPEM, SectionID: sectionID, FieldID: "key"},
+		},
+	})
+	if err != nil {
+		return fmt.Errorf("create issuer item %q: %w", ref, err)
+	}
+	return nil
+}
+
+// GetCAChain reads only the chain file from a 1Password CA item without reading key or password.
+func (s *OpStore) GetCAChain(ctx context.Context, ref string) ([]byte, error) {
+	vault, itemName, err := ParseOpRef(ref)
+	if err != nil {
+		return nil, err
+	}
+	vaultID, err := s.client.ResolveVaultID(ctx, vault)
+	if err != nil {
+		return nil, err
+	}
+	it, err := s.client.GetItem(ctx, vaultID, itemName)
+	if err != nil {
+		return nil, err
+	}
+	if it == nil {
+		return nil, fmt.Errorf("CA item %q not found", ref)
+	}
+	chainFile, ok := findItemFile(it.Files, "chain")
+	if !ok {
+		return nil, fmt.Errorf("CA item %q missing chain file", ref)
+	}
+	chainPEM, err := s.client.ReadFile(ctx, vaultID, it.ID, chainFile.Attributes)
+	if err != nil {
+		return nil, fmt.Errorf("read CA chain: %w", err)
+	}
+	return chainPEM, nil
+}
+
 // GetLeaf loads chain and key files from a 1Password leaf item.
 func (s *OpStore) GetLeaf(ctx context.Context, ref string) (*LeafBundle, error) {
 	vault, itemName, err := ParseOpRef(ref)

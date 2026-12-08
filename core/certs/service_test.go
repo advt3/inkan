@@ -10,6 +10,7 @@ import (
 	"encoding/csv"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"math/big"
 	"os"
 	"path/filepath"
@@ -44,6 +45,32 @@ func (m *memStore) GetIssuer(_ context.Context, ref string) (*store.IssuerBundle
 		return nil, os.ErrNotExist
 	}
 	return b, nil
+}
+
+func (m *memStore) PutIssuer(_ context.Context, ref string, bundle store.IssuerBundle) error {
+	if m.failPut {
+		return errors.New("injected store failure")
+	}
+	if !store.IsOpRef(ref) {
+		return fmt.Errorf("issuer ref %q must use op:// scheme", ref)
+	}
+	if _, exists := m.issuers[ref]; exists {
+		return store.ErrAlreadyExists
+	}
+	cp := bundle
+	m.issuers[ref] = &cp
+	return nil
+}
+
+func (m *memStore) GetCAChain(ctx context.Context, ref string) ([]byte, error) {
+	if store.IsOpRef(ref) {
+		b, ok := m.issuers[ref]
+		if !ok {
+			return nil, os.ErrNotExist
+		}
+		return b.ChainPEM, nil
+	}
+	return m.fs.GetCAChain(ctx, ref)
 }
 
 func (m *memStore) GetLeaf(ctx context.Context, ref string) (*store.LeafBundle, error) {

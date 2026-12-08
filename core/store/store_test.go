@@ -51,7 +51,12 @@ func (f *fakeOpClient) ReadFile(_ context.Context, _, itemID string, attr onepas
 }
 
 func (f *fakeOpClient) CreateItem(_ context.Context, params onepassword.ItemCreateParams) (onepassword.Item, error) {
-	it := onepassword.Item{ID: params.Title, Title: params.Title, VaultID: params.VaultID}
+	it := onepassword.Item{
+		ID:      params.Title,
+		Title:   params.Title,
+		VaultID: params.VaultID,
+		Fields:  append([]onepassword.ItemField(nil), params.Fields...),
+	}
 	for _, fp := range params.Files {
 		it.Files = append(it.Files, onepassword.ItemFile{
 			FieldID:    fp.FieldID,
@@ -169,5 +174,34 @@ func TestStoresRejectBadConfigAndCABundles(t *testing.T) {
 	}
 	if len(fakeOp.items) != 0 {
 		t.Fatal("op PutLeaf wrote item despite force rejection")
+	}
+
+	// 6. PutIssuer creates CA item, rejects duplicates, and Router/FSStore reject non-op:// refs.
+	router := store.NewRouterWithFactory(func(context.Context) (store.OpClient, error) {
+		return fakeOp, nil
+	})
+	if err := router.PutIssuer(ctx, tmpDir, store.IssuerBundle{
+		ChainPEM: caPEM, KeyPEM: encKeyPEM, Password: []byte("right-pass"),
+	}); err == nil {
+		t.Fatal("expected Router.PutIssuer to reject local path")
+	}
+	if err := fsStore.PutIssuer(ctx, tmpDir, store.IssuerBundle{
+		ChainPEM: caPEM, KeyPEM: encKeyPEM, Password: []byte("right-pass"),
+	}); err == nil {
+		t.Fatal("expected FSStore.PutIssuer to reject local path")
+	}
+	if err := router.PutIssuer(ctx, "op://infra/root-ca", store.IssuerBundle{
+		ChainPEM: caPEM, KeyPEM: encKeyPEM, Password: []byte("right-pass"),
+	}); err != nil {
+		t.Fatalf("Router.PutIssuer failed: %v", err)
+	}
+	if err := router.PutIssuer(ctx, "op://infra/root-ca", store.IssuerBundle{
+		ChainPEM: caPEM, KeyPEM: encKeyPEM, Password: []byte("right-pass"),
+	}); err == nil {
+		t.Fatal("expected Router.PutIssuer to reject duplicate item")
+	}
+	gotChain, err := router.GetCAChain(ctx, "op://infra/root-ca")
+	if err != nil || string(gotChain) != string(caPEM) {
+		t.Fatalf("GetCAChain mismatch: err=%v", err)
 	}
 }

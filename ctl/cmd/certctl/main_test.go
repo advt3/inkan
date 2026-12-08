@@ -9,9 +9,11 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"fmt"
 	"math/big"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -30,6 +32,29 @@ func (f *fakeStore) GetIssuer(_ context.Context, ref string) (*store.IssuerBundl
 		return nil, os.ErrNotExist
 	}
 	return b, nil
+}
+
+func (f *fakeStore) PutIssuer(_ context.Context, ref string, bundle store.IssuerBundle) error {
+	if !store.IsOpRef(ref) {
+		return fmt.Errorf("issuer ref %q must use op:// scheme", ref)
+	}
+	if _, exists := f.issuers[ref]; exists {
+		return store.ErrAlreadyExists
+	}
+	cp := bundle
+	f.issuers[ref] = &cp
+	return nil
+}
+
+func (f *fakeStore) GetCAChain(ctx context.Context, ref string) ([]byte, error) {
+	if store.IsOpRef(ref) {
+		b, ok := f.issuers[ref]
+		if !ok {
+			return nil, os.ErrNotExist
+		}
+		return b.ChainPEM, nil
+	}
+	return f.fs.GetCAChain(ctx, ref)
 }
 
 func (f *fakeStore) GetLeaf(ctx context.Context, ref string) (*store.LeafBundle, error) {
@@ -150,5 +175,94 @@ func TestCertctlIssueAndExitCodes(t *testing.T) {
 	}
 	if len(entries) != 0 {
 		t.Fatalf("expected no files written on error, got %d", len(entries))
+	}
+}
+
+func TestCertctlCACommands(t *testing.T) {
+	st := &fakeStore{
+		issuers: make(map[string]*store.IssuerBundle),
+	}
+	var outBuf, errBuf bytes.Buffer
+	var ranCmd string
+	deps := runtimeDeps{
+		newStore: func(store.LookupEnv) store.Store { return st },
+		lookup:   func(string) (string, bool) { return "", false },
+		runner: func(_ context.Context, name string, _ ...string) error {
+			ranCmd = name
+			return nil
+		},
+		stdout: &outBuf,
+		stderr: &errBuf,
+	}
+
+	// 1. ca init
+	code := run([]string{"ca", "init", "--cn", "kahua-root", "--out", "op://infra/root"}, deps)
+	if code != 0 {
+		t.Fatalf("ca init exit %d: %s", code, errBuf.String())
+	}
+	assertCAOutput(t, outBuf.String(), "op://infra/root", string(st.issuers["op://infra/root"].Password))
+
+	// 2. ca issue-intermediate
+	outBuf.Reset()
+	errBuf.Reset()
+	code = run([]string{
+		"ca", "issue-intermediate",
+		"--issuer", "op://infra/root",
+		"--cn", "kahua-tls",
+		"--eku", "serverAuth",
+		"--eku", "clientAuth",
+		"--out", "op://infra/tls-v1",
+	}, deps)
+	if code != 0 {
+		t.Fatalf("ca issue-intermediate exit %d: %s", code, errBuf.String())
+	}
+	assertCAOutput(t, outBuf.String(), "op://infra/tls-v1", string(st.issuers["op://infra/tls-v1"].Password))
+
+	// 3. ca rotate-intermediate
+	outBuf.Reset()
+	errBuf.Reset()
+	code = run([]string{
+		"ca", "rotate-intermediate",
+		"--issuer", "op://infra/root",
+		"--from", "op://infra/tls-v1",
+		"--out", "op://infra/tls-v2",
+	}, deps)
+	if code != 0 {
+		t.Fatalf("ca rotate-intermediate exit %d: %s", code, errBuf.String())
+	}
+	assertCAOutput(t, outBuf.String(), "op://infra/tls-v2", string(st.issuers["op://infra/tls-v2"].Password))
+
+	// 4. ca install
+	outBuf.Reset()
+	errBuf.Reset()
+	code = run([]string{"ca", "install", "--ref", "op://infra/root", "--trust-dir", t.TempDir()}, deps)
+	if code != 0 {
+		t.Fatalf("ca install exit %d: %s", code, errBuf.String())
+	}
+	if ranCmd == "" {
+		t.Fatal("expected ca install to invoke runner")
+	}
+
+	// 5. Invalid flags must exit 2.
+	for _, badArgs := range [][]string{
+		{"ca", "init", "--cn", "r", "--out", "op://infra/r2", "--days", "0"},
+		{"ca", "issue-intermediate", "--issuer", "op://infra/root", "--cn", "i", "--eku", "bogus", "--out", "op://infra/i2"},
+		{"ca", "rotate-intermediate", "--issuer", "op://infra/root", "--from", "op://infra/tls-v1", "--out", "op://infra/i3", "--days", "-5"},
+	} {
+		if code := run(badArgs, deps); code != 2 {
+			t.Fatalf("expected exit 2 for %v, got %d", badArgs, code)
+		}
+	}
+}
+
+func assertCAOutput(t *testing.T, out, ref, password string) {
+	t.Helper()
+	for _, want := range []string{"serial=", "ref=" + ref, "not_after="} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("expected output %q to contain %q", out, want)
+		}
+	}
+	if password != "" && strings.Contains(out, password) {
+		t.Fatal("output leaked CA password")
 	}
 }

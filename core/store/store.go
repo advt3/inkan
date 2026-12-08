@@ -32,6 +32,8 @@ type LeafBundle struct {
 // Store abstracts certificate storage across 1Password (op://) and local filesystem paths.
 type Store interface {
 	GetIssuer(ctx context.Context, ref string) (*IssuerBundle, error)
+	PutIssuer(ctx context.Context, ref string, bundle IssuerBundle) error
+	GetCAChain(ctx context.Context, ref string) ([]byte, error)
 	GetLeaf(ctx context.Context, ref string) (*LeafBundle, error)
 	PutLeaf(ctx context.Context, ref string, bundle LeafBundle, force bool) error
 }
@@ -106,6 +108,30 @@ func (r *Router) GetIssuer(ctx context.Context, ref string) (*IssuerBundle, erro
 		return nil, err
 	}
 	return op.GetIssuer(ctx, ref)
+}
+
+// PutIssuer creates a CA item in 1Password; only op:// references are permitted.
+func (r *Router) PutIssuer(ctx context.Context, ref string, bundle IssuerBundle) error {
+	if !IsOpRef(ref) {
+		return fmt.Errorf("issuer ref %q must use op:// scheme", ref)
+	}
+	op, err := r.opStore(ctx)
+	if err != nil {
+		return err
+	}
+	return op.PutIssuer(ctx, ref, bundle)
+}
+
+// GetCAChain reads only the CA certificate chain from 1Password or a local PEM file.
+func (r *Router) GetCAChain(ctx context.Context, ref string) ([]byte, error) {
+	if IsOpRef(ref) {
+		op, err := r.opStore(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return op.GetCAChain(ctx, ref)
+	}
+	return r.fs.GetCAChain(ctx, ref)
 }
 
 // GetLeaf loads a leaf bundle from 1Password or a local file path.
