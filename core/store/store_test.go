@@ -8,6 +8,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
 	"math/big"
 	"os"
 	"path/filepath"
@@ -52,10 +53,11 @@ func (f *fakeOpClient) ReadFile(_ context.Context, _, itemID string, attr onepas
 
 func (f *fakeOpClient) CreateItem(_ context.Context, params onepassword.ItemCreateParams) (onepassword.Item, error) {
 	it := onepassword.Item{
-		ID:      params.Title,
-		Title:   params.Title,
-		VaultID: params.VaultID,
-		Fields:  append([]onepassword.ItemField(nil), params.Fields...),
+		ID:       params.Title,
+		Title:    params.Title,
+		Category: params.Category,
+		VaultID:  params.VaultID,
+		Fields:   append([]onepassword.ItemField(nil), params.Fields...),
 	}
 	for _, fp := range params.Files {
 		it.Files = append(it.Files, onepassword.ItemFile{
@@ -203,5 +205,63 @@ func TestStoresRejectBadConfigAndCABundles(t *testing.T) {
 	gotChain, err := router.GetCAChain(ctx, "op://infra/root-ca")
 	if err != nil || string(gotChain) != string(caPEM) {
 		t.Fatalf("GetCAChain mismatch: err=%v", err)
+	}
+}
+
+func TestPutSecretRefusesOverwriteAndNonOp(t *testing.T) {
+	ctx := context.Background()
+	fakeOp := newFakeOpClient()
+	opStore := store.NewOpStore(fakeOp)
+	fsStore := &store.FSStore{}
+	router := store.NewRouterWithFactory(func(context.Context) (store.OpClient, error) {
+		return fakeOp, nil
+	})
+
+	bundle := store.SecretBundle{
+		Category: "login",
+		Fields: []store.SecretField{
+			{Name: "username", Value: "hawkbitadmin", Concealed: false},
+			{Name: "password", Value: "deadbeef", Concealed: true},
+		},
+	}
+
+	if err := router.PutSecret(ctx, t.TempDir(), bundle); err == nil {
+		t.Fatal("expected Router.PutSecret to reject local path")
+	}
+	if err := fsStore.PutSecret(ctx, "/tmp/secret", bundle); err == nil {
+		t.Fatal("expected FSStore.PutSecret to reject local path")
+	}
+	if err := opStore.PutSecret(ctx, "/tmp/secret", bundle); err == nil {
+		t.Fatal("expected OpStore.PutSecret to reject non-op:// ref")
+	}
+	if len(fakeOp.items) != 0 {
+		t.Fatal("PutSecret wrote item despite non-op:// rejection")
+	}
+
+	if err := router.PutSecret(ctx, "op://infra/app-secret", bundle); err != nil {
+		t.Fatalf("Router.PutSecret failed: %v", err)
+	}
+	it := fakeOp.items["app-secret"]
+	if it == nil {
+		t.Fatal("expected app-secret item to be created")
+	}
+	if it.Category != onepassword.ItemCategoryLogin {
+		t.Fatalf("expected Login category, got %q", it.Category)
+	}
+	if len(it.Fields) != 2 {
+		t.Fatalf("expected 2 fields, got %d", len(it.Fields))
+	}
+	if it.Fields[0].ID != "username" || it.Fields[0].Title != "username" ||
+		it.Fields[0].FieldType != onepassword.ItemFieldTypeText || it.Fields[0].Value != "hawkbitadmin" {
+		t.Fatalf("unexpected username field: %+v", it.Fields[0])
+	}
+	if it.Fields[1].ID != "password" || it.Fields[1].Title != "password" ||
+		it.Fields[1].FieldType != onepassword.ItemFieldTypeConcealed || it.Fields[1].Value != "deadbeef" {
+		t.Fatalf("unexpected password field: %+v", it.Fields[1])
+	}
+
+	err := opStore.PutSecret(ctx, "op://infra/app-secret", bundle)
+	if !errors.Is(err, store.ErrAlreadyExists) {
+		t.Fatalf("expected ErrAlreadyExists on duplicate item, got %v", err)
 	}
 }

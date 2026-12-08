@@ -11,6 +11,7 @@ import (
 	"github.com/advt3/inkan/core/audit"
 	"github.com/advt3/inkan/core/certs"
 	"github.com/advt3/inkan/core/pki"
+	"github.com/advt3/inkan/core/secrets"
 	"github.com/advt3/inkan/core/store"
 	"github.com/alecthomas/kong"
 )
@@ -36,6 +37,9 @@ type cliRoot struct {
 	Client struct {
 		Issue clientIssueCmd `cmd:"" help:"Issue a client certificate."`
 	} `cmd:"" help:"Client certificate operations."`
+	Secret struct {
+		Generate secretGenerateCmd `cmd:"" name:"generate" help:"Generate random secret fields into a new 1Password item."`
+	} `cmd:"" help:"Secret item operations."`
 	Fetch  fetchCmd  `cmd:"" help:"Fetch a leaf bundle from 1Password to a local directory."`
 	Status statusCmd `cmd:"" help:"Inspect a leaf certificate."`
 }
@@ -120,6 +124,49 @@ type fetchCmd struct {
 
 type statusCmd struct {
 	Ref string `required:"" name:"ref" help:"Leaf reference (op://vault/item or local .crt path)."`
+}
+
+type secretGenerateCmd struct {
+	Out       string   `required:"" name:"out" help:"Output destination (op://vault/item)."`
+	Category  string   `default:"secure-note" name:"category" help:"1Password item category (login or secure-note)."`
+	Set       []string `name:"set" sep:"none" help:"Fixed non-secret text field (name=value); appears in process argv."`
+	Field     []string `required:"" name:"field" sep:"none" help:"Generated secret field (name=hex:N, 16-128 bytes)."`
+	IfMissing bool     `name:"if-missing" help:"Succeed without modifying if the item already exists."`
+}
+
+func (c *secretGenerateCmd) toRequest() (secrets.Request, error) {
+	literals := make([]secrets.LiteralSpec, 0, len(c.Set))
+	for _, raw := range c.Set {
+		lit, err := secrets.ParseLiteralSpec(raw)
+		if err != nil {
+			return secrets.Request{}, err
+		}
+		literals = append(literals, lit)
+	}
+	fields := make([]secrets.FieldSpec, 0, len(c.Field))
+	for _, raw := range c.Field {
+		f, err := secrets.ParseFieldSpec(raw)
+		if err != nil {
+			return secrets.Request{}, err
+		}
+		fields = append(fields, f)
+	}
+	return secrets.Request{
+		OutRef:    c.Out,
+		Category:  c.Category,
+		Literals:  literals,
+		Fields:    fields,
+		IfMissing: c.IfMissing,
+	}, nil
+}
+
+// Validate parses flags and validates the secret generation request before any store access.
+func (c *secretGenerateCmd) Validate() error {
+	req, err := c.toRequest()
+	if err != nil {
+		return err
+	}
+	return secrets.Validate(req)
 }
 
 func defaultDeps() runtimeDeps {
@@ -256,6 +303,22 @@ func run(args []string, deps runtimeDeps) int {
 		if err != nil {
 			fmt.Fprintln(deps.stderr, err)
 			return 1
+		}
+	case "secret generate":
+		req, err := cli.Secret.Generate.toRequest()
+		if err != nil {
+			fmt.Fprintln(deps.stderr, err)
+			return 2
+		}
+		res, err := secrets.Generate(ctx, st, req)
+		if err != nil {
+			fmt.Fprintln(deps.stderr, err)
+			return 1
+		}
+		if !res.Created {
+			fmt.Fprintf(deps.stdout, "ref=%s status=exists\n", res.Ref)
+		} else {
+			fmt.Fprintf(deps.stdout, "ref=%s fields=%s\n", res.Ref, strings.Join(res.Names, ","))
 		}
 	default:
 		fmt.Fprintf(deps.stderr, "unknown command %q\n", kctx.Command())

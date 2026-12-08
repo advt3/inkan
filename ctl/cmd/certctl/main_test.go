@@ -23,6 +23,7 @@ import (
 
 type fakeStore struct {
 	issuers map[string]*store.IssuerBundle
+	secrets map[string]store.SecretBundle
 	fs      store.FSStore
 }
 
@@ -63,6 +64,23 @@ func (f *fakeStore) GetLeaf(ctx context.Context, ref string) (*store.LeafBundle,
 
 func (f *fakeStore) PutLeaf(ctx context.Context, ref string, bundle store.LeafBundle, force bool) error {
 	return f.fs.PutLeaf(ctx, ref, bundle, force)
+}
+
+func (f *fakeStore) PutSecret(_ context.Context, ref string, bundle store.SecretBundle) error {
+	if !store.IsOpRef(ref) {
+		return fmt.Errorf("secret ref %q must use op:// scheme", ref)
+	}
+	if f.secrets == nil {
+		f.secrets = make(map[string]store.SecretBundle)
+	}
+	if _, exists := f.secrets[ref]; exists {
+		return fmt.Errorf("%w: %s", store.ErrAlreadyExists, ref)
+	}
+	f.secrets[ref] = store.SecretBundle{
+		Category: bundle.Category,
+		Fields:   append([]store.SecretField(nil), bundle.Fields...),
+	}
+	return nil
 }
 
 func makeFakeIssuer(t *testing.T) *store.IssuerBundle {
@@ -264,5 +282,82 @@ func assertCAOutput(t *testing.T, out, ref, password string) {
 	}
 	if password != "" && strings.Contains(out, password) {
 		t.Fatal("output leaked CA password")
+	}
+}
+
+func TestCertctlSecretGenerate(t *testing.T) {
+	st := &fakeStore{
+		issuers: make(map[string]*store.IssuerBundle),
+		secrets: make(map[string]store.SecretBundle),
+	}
+	var outBuf, errBuf bytes.Buffer
+	deps := runtimeDeps{
+		newStore: func(store.LookupEnv) store.Store { return st },
+		lookup:   func(string) (string, bool) { return "", false },
+		stdout:   &outBuf,
+		stderr:   &errBuf,
+	}
+
+	// 1. Valid call creates item and prints ref= and fields= without any secret value.
+	code := run([]string{
+		"secret", "generate",
+		"--out", "op://v/kahua-update-server",
+		"--category", "login",
+		"--set", "username=hawkbitadmin",
+		"--field", "password=hex:16",
+		"--field", "db_password=hex:24",
+	}, deps)
+	if code != 0 {
+		t.Fatalf("secret generate exit %d: %s", code, errBuf.String())
+	}
+	out := outBuf.String()
+	if !strings.Contains(out, "ref=op://v/kahua-update-server") || !strings.Contains(out, "fields=username,password,db_password") {
+		t.Fatalf("unexpected stdout: %q", out)
+	}
+	b := st.secrets["op://v/kahua-update-server"]
+	for _, f := range b.Fields {
+		if f.Concealed && strings.Contains(out, f.Value) {
+			t.Fatalf("stdout leaked generated secret value for %s", f.Name)
+		}
+	}
+
+	// 2. --if-missing on existing item exits 0 and prints status=exists.
+	outBuf.Reset()
+	errBuf.Reset()
+	code = run([]string{
+		"secret", "generate",
+		"--out", "op://v/kahua-update-server",
+		"--field", "password=hex:16",
+		"--if-missing",
+	}, deps)
+	if code != 0 {
+		t.Fatalf("secret generate --if-missing exit %d: %s", code, errBuf.String())
+	}
+	if !strings.Contains(outBuf.String(), "status=exists") {
+		t.Fatalf("expected status=exists in stdout, got %q", outBuf.String())
+	}
+
+	// 3. Duplicate item without --if-missing exits 1.
+	outBuf.Reset()
+	errBuf.Reset()
+	code = run([]string{
+		"secret", "generate",
+		"--out", "op://v/kahua-update-server",
+		"--field", "password=hex:16",
+	}, deps)
+	if code != 1 {
+		t.Fatalf("expected exit 1 for duplicate item, got %d", code)
+	}
+
+	// 4. Invalid spec exits 2 before store access.
+	outBuf.Reset()
+	errBuf.Reset()
+	code = run([]string{
+		"secret", "generate",
+		"--out", "op://v/other",
+		"--field", "password=hex:8",
+	}, deps)
+	if code != 2 {
+		t.Fatalf("expected exit 2 for invalid spec, got %d", code)
 	}
 }

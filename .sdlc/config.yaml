@@ -7,6 +7,7 @@ risk_surfaces:
     - "core/certs/**"
   credentials:
     - "core/store/**"
+    - "core/secrets/**"
     - "core/internal/files/**"
 # Per file extension: regexes that find a test definition and, optionally, its pass line in test output.
 # {name} is the test name from a plan's test_ref.

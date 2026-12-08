@@ -134,6 +134,29 @@ Inspect a leaf certificate from an
 or local
 .I .crt
 path and print its subject, SANs, serial, expiry, and remaining days.
+.SS "Secret Operations"
+.TP
+.BI "certctl secret generate \-\-out " op://vault/item " \-\-field " name=hex:N \fR[\fP\-\-category\~login|secure\-note\fR] [\fP\-\-set\~\fIname=value\fP\fR] [\fP\-\-if\-missing\fR]\fP
+Create a new 1Password item (default category
+.BR secure\-note )
+with randomly generated concealed hex fields and optional non-secret text fields.
+.B \-\-field
+is repeatable and accepts
+.I name=hex:N
+where
+.I N
+is 16\(en128 random bytes.
+.B \-\-set
+is repeatable for fixed text fields; because
+.B \-\-set
+values appear in process
+.BR argv ,
+they must be non-secret. Generated values are never printed or written to disk.
+With
+.BR \-\-if\-missing ,
+an existing item succeeds with
+.B status=exists
+without modification.
 .SH EXIT STATUS
 .TP
 .B 0
@@ -201,6 +224,20 @@ certctl ca rotate\-intermediate \\
   \-\-issuer op://infra/kahua\-root\-ca \\
   \-\-from op://infra/kahua\-tls\-ca \\
   \-\-out op://infra/kahua\-tls\-ca\-v2
+.fi
+.RE
+.PP
+Generate application secrets into a new 1Password Login item:
+.PP
+.RS
+.nf
+certctl secret generate \\
+  \-\-out op://infra/kahua\-update\-server \\
+  \-\-category login \\
+  \-\-set username=hawkbitadmin \\
+  \-\-field password=hex:16 \\
+  \-\-field db_password=hex:24 \\
+  \-\-if\-missing
 .fi
 .RE
 .SH SEE ALSO

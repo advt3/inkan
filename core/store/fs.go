@@ -26,6 +26,11 @@ func (s *FSStore) PutIssuer(_ context.Context, ref string, _ IssuerBundle) error
 	return fmt.Errorf("cannot store issuer to local path %q: CA material requires op://", ref)
 }
 
+// PutSecret is unsupported on the local filesystem so generated secrets never touch disk.
+func (s *FSStore) PutSecret(_ context.Context, ref string, _ SecretBundle) error {
+	return fmt.Errorf("cannot store secret to local path %q: secret material requires op://", ref)
+}
+
 // GetCAChain reads a CA certificate chain PEM from a local file path.
 func (s *FSStore) GetCAChain(_ context.Context, ref string) ([]byte, error) {
 	data, err := os.ReadFile(ref)

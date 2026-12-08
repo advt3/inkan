@@ -99,6 +99,13 @@ func (m *memStore) PutLeaf(ctx context.Context, ref string, bundle store.LeafBun
 	return m.fs.PutLeaf(ctx, ref, bundle, force)
 }
 
+func (m *memStore) PutSecret(_ context.Context, ref string, _ store.SecretBundle) error {
+	if !store.IsOpRef(ref) {
+		return fmt.Errorf("secret ref %q must use op:// scheme", ref)
+	}
+	return nil
+}
+
 func buildCA(t *testing.T, eku []x509.ExtKeyUsage, interNotAfter time.Time, interIsCA bool, selfSignRoot bool) *store.IssuerBundle {
 	t.Helper()
 	now := time.Now().UTC().Add(-time.Hour)

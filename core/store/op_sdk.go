@@ -309,6 +309,64 @@ func (s *OpStore) PutLeaf(ctx context.Context, ref string, bundle LeafBundle, fo
 	return nil
 }
 
+// PutSecret creates a new Login or Secure Note item in 1Password with the
+// given fields. Existing items are never overwritten.
+func (s *OpStore) PutSecret(ctx context.Context, ref string, bundle SecretBundle) error {
+	var cat onepassword.ItemCategory
+	switch bundle.Category {
+	case "login":
+		cat = onepassword.ItemCategoryLogin
+	case "secure-note", "":
+		cat = onepassword.ItemCategorySecureNote
+	default:
+		return fmt.Errorf("unknown secret category %q", bundle.Category)
+	}
+	if len(bundle.Fields) == 0 {
+		return errors.New("secret bundle requires at least one field")
+	}
+
+	vault, itemName, err := ParseOpRef(ref)
+	if err != nil {
+		return err
+	}
+	vaultID, err := s.client.ResolveVaultID(ctx, vault)
+	if err != nil {
+		return err
+	}
+	existing, err := s.client.GetItem(ctx, vaultID, itemName)
+	if err != nil {
+		return err
+	}
+	if existing != nil {
+		return fmt.Errorf("%w: %s", ErrAlreadyExists, ref)
+	}
+
+	fields := make([]onepassword.ItemField, 0, len(bundle.Fields))
+	for _, f := range bundle.Fields {
+		ft := onepassword.ItemFieldTypeText
+		if f.Concealed {
+			ft = onepassword.ItemFieldTypeConcealed
+		}
+		fields = append(fields, onepassword.ItemField{
+			ID:        f.Name,
+			Title:     f.Name,
+			FieldType: ft,
+			Value:     f.Value,
+		})
+	}
+
+	_, err = s.client.CreateItem(ctx, onepassword.ItemCreateParams{
+		Category: cat,
+		VaultID:  vaultID,
+		Title:    itemName,
+		Fields:   fields,
+	})
+	if err != nil {
+		return fmt.Errorf("create secret item %q: %w", ref, err)
+	}
+	return nil
+}
+
 // leafFileSection is the item section that holds the leaf chain and key files;
 // the 1Password SDK requires file fields to belong to a section.
 const leafFileSection = "certificate"

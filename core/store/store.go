@@ -29,6 +29,19 @@ type LeafBundle struct {
 	RootPEM  []byte
 }
 
+// SecretField holds a single field to be written to a 1Password secret item.
+type SecretField struct {
+	Name      string
+	Value     string
+	Concealed bool
+}
+
+// SecretBundle holds the category and fields for a generated secret item.
+type SecretBundle struct {
+	Category string
+	Fields   []SecretField
+}
+
 // Store abstracts certificate storage across 1Password (op://) and local filesystem paths.
 type Store interface {
 	GetIssuer(ctx context.Context, ref string) (*IssuerBundle, error)
@@ -36,6 +49,7 @@ type Store interface {
 	GetCAChain(ctx context.Context, ref string) ([]byte, error)
 	GetLeaf(ctx context.Context, ref string) (*LeafBundle, error)
 	PutLeaf(ctx context.Context, ref string, bundle LeafBundle, force bool) error
+	PutSecret(ctx context.Context, ref string, bundle SecretBundle) error
 }
 
 // IsOpRef reports whether ref is a 1Password reference.
@@ -156,4 +170,16 @@ func (r *Router) PutLeaf(ctx context.Context, ref string, bundle LeafBundle, for
 		return op.PutLeaf(ctx, ref, bundle, force)
 	}
 	return r.fs.PutLeaf(ctx, ref, bundle, force)
+}
+
+// PutSecret creates a secret item in 1Password; only op:// references are permitted.
+func (r *Router) PutSecret(ctx context.Context, ref string, bundle SecretBundle) error {
+	if !IsOpRef(ref) {
+		return fmt.Errorf("secret ref %q must use op:// scheme", ref)
+	}
+	op, err := r.opStore(ctx)
+	if err != nil {
+		return err
+	}
+	return op.PutSecret(ctx, ref, bundle)
 }
