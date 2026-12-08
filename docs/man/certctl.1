@@ -1,0 +1,208 @@
+.TH CERTCTL 1 "2026-12-08" "inkan" "User Commands"
+.SH NAME
+certctl \- manage 1Password-backed EC P-256 CAs and TLS certificates
+.SH SYNOPSIS
+.B certctl
+.I command
+.RI [ flags ]
+.SH DESCRIPTION
+.B certctl
+is the CLI frontend for
+.BR inkan .
+It creates Root and Intermediate Certificate Authorities in 1Password, installs
+Root CA certificates into the OS trust store, issues EC P-256 server and client
+leaf certificates, fetches leaf bundles to local directories, and inspects
+certificate status.
+.PP
+All CA private keys are encrypted PKCS#8 PEMs stored only in 1Password
+.RI ( op://vault/item )
+with a randomly generated 32-byte passphrase. Existing CA items are never
+overwritten or deleted.
+.SH ENVIRONMENT
+Exactly one of the following must be set when accessing
+.I op://
+references:
+.TP
+.B OP_SERVICE_ACCOUNT_TOKEN
+1Password service account token for non-interactive automation.
+.TP
+.B OP_ACCOUNT
+1Password desktop app account identifier for interactive biometric approval.
+.SH COMMANDS
+.SS "CA Operations"
+.TP
+.BI "certctl ca init \-\-cn " cn " \-\-out " op://vault/item \fR[\fP\-\-days\~\fIdays\fP\fR]\fP
+Create a self-signed EC P-256 Root CA and store it as a new 1Password Secure
+Note containing
+.BR chain ,
+encrypted
+.BR key ,
+and concealed
+.BR password .
+Default
+.B \-\-days
+is
+.BR 7300 .
+.TP
+.BI "certctl ca issue\-intermediate \-\-issuer " op://vault/item " \-\-cn " cn " \-\-eku " eku " \-\-out " op://vault/item \fR[\fP\-\-days\~\fIdays\fP\fR]\fP
+Issue a
+.I pathlen:0
+EC P-256 Intermediate CA signed by a Root CA.
+.B \-\-eku
+is repeatable and accepts
+.BR serverAuth ,
+.BR clientAuth ,
+or
+.BR codeSigning .
+Default
+.B \-\-days
+is
+.BR 1825 .
+.TP
+.BI "certctl ca rotate\-intermediate \-\-issuer " op://vault/item " \-\-from " op://vault/item " \-\-out " op://vault/item \fR[\fP\-\-days\~\fIdays\fP\fR]\fP
+Issue a replacement Intermediate CA at
+.B \-\-out
+using the Common Name and EKUs from
+.B \-\-from
+without modifying
+.BR \-\-from .
+Default
+.B \-\-days
+is
+.BR 1825 .
+.TP
+.BI "certctl ca install \-\-ref " ref \fR[\fP\-\-trust\-dir\~\fIdir\fP\fR]\fP
+Install the Root CA certificate (last certificate in the chain) from an
+.I op://vault/item
+or local PEM path into the OS trust store. On macOS, runs
+.BR "security add\-trusted\-cert" .
+On Linux, writes
+.I <root\-cn>.crt
+(mode 0644) into
+.B \-\-trust\-dir
+(default
+.IR /usr/local/share/ca\-certificates )
+and runs
+.BR update\-ca\-certificates .
+.SS "Leaf Certificate Operations"
+.TP
+.BI "certctl server issue \-\-issuer " op://vault/item " \-\-cn " cn " \-\-san " san " \-\-out " dest \fR[\fP\-\-days\~\fIdays\fP\fR] [\fP\-\-force\fR]\fP
+Issue an EC P-256
+.B serverAuth
+leaf certificate.
+.B \-\-san
+is repeatable (DNS names or IP addresses).
+.B \-\-out
+may be an
+.I op://vault/item
+or a local directory (writes
+.IR <cn>.crt ,
+.IR <cn>.key ,
+and
+.IR root.crt ).
+Default
+.B \-\-days
+is
+.BR 825 .
+.B \-\-force
+overwrites local files only.
+.TP
+.BI "certctl client issue \-\-issuer " op://vault/item " \-\-cn " cn " \-\-out " dest \fR[\fP\-\-days\~\fIdays\fP\fR] [\fP\-\-force\fR] [\fP\-\-audit\-csv\~\fIpath\fP\fR]\fP
+Issue an EC P-256
+.B clientAuth
+leaf certificate. Default
+.B \-\-days
+is
+.BR 1825 .
+When
+.B \-\-audit\-csv
+is given, appends an issuance row to
+.IR path .
+.TP
+.BI "certctl fetch \-\-ref " op://vault/item " \-\-out " dir \fR[\fP\-\-force\fR]\fP
+Fetch a leaf bundle from 1Password and write
+.IR <name>.crt ,
+.IR <name>.key ,
+and
+.I root.crt
+to
+.IR dir .
+.TP
+.BI "certctl status \-\-ref " ref
+Inspect a leaf certificate from an
+.I op://vault/item
+or local
+.I .crt
+path and print its subject, SANs, serial, expiry, and remaining days.
+.SH EXIT STATUS
+.TP
+.B 0
+Success.
+.TP
+.B 1
+Runtime error (store, PKI, trust store, or expired/not-yet-valid certificate).
+.TP
+.B 2
+Invalid command-line flags or usage.
+.SH EXAMPLES
+Initialize a Root CA and a TLS Intermediate CA in 1Password:
+.PP
+.RS
+.nf
+export OP_ACCOUNT="my.1password.com"
+certctl ca init \-\-cn "kahua\-root\-ca" \-\-out op://infra/kahua\-root\-ca
+certctl ca issue\-intermediate \\
+  \-\-issuer op://infra/kahua\-root\-ca \\
+  \-\-cn "kahua\-tls\-ca" \\
+  \-\-eku serverAuth \-\-eku clientAuth \\
+  \-\-out op://infra/kahua\-tls\-ca
+.fi
+.RE
+.PP
+Install the Root CA into the local OS trust store:
+.PP
+.RS
+.nf
+sudo \-E certctl ca install \-\-ref op://infra/kahua\-root\-ca
+.fi
+.RE
+.PP
+Issue a server certificate directly to a local directory:
+.PP
+.RS
+.nf
+certctl server issue \\
+  \-\-issuer op://infra/kahua\-tls\-ca \\
+  \-\-cn api.kahua.local \\
+  \-\-san api.kahua.local \-\-san 10.0.0.5 \\
+  \-\-out ./certs
+.fi
+.RE
+.PP
+Issue a client certificate to 1Password with an audit log, then fetch it:
+.PP
+.RS
+.nf
+certctl client issue \\
+  \-\-issuer op://infra/kahua\-tls\-ca \\
+  \-\-cn device\-42 \\
+  \-\-out op://devices/device\-42 \\
+  \-\-audit\-csv ./issued.csv
+certctl fetch \-\-ref op://devices/device\-42 \-\-out ./device\-42
+certctl status \-\-ref ./device\-42/device\-42.crt
+.fi
+.RE
+.PP
+Rotate an Intermediate CA into a new 1Password item:
+.PP
+.RS
+.nf
+certctl ca rotate\-intermediate \\
+  \-\-issuer op://infra/kahua\-root\-ca \\
+  \-\-from op://infra/kahua\-tls\-ca \\
+  \-\-out op://infra/kahua\-tls\-ca\-v2
+.fi
+.RE
+.SH SEE ALSO
+.BR security (1),
+.BR update\-ca\-certificates (8)
