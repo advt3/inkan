@@ -1,0 +1,12 @@
+# Fill in test and lint commands and risk-surface path globs.
+test: ""
+lint: ""
+risk_surfaces: {}
+# Per file extension: regexes that find a test definition and, optionally, its pass line in test output.
+# {name} is the test name from a plan's test_ref.
+test_refs:
+  ".go":
+    defined: '^func {name}\('
+    passed: '^--- PASS: {name} \('
+  ".sh":
+    defined: '^\s*(function\s+{name}(\s|\(|\{|$)|{name}\s*\(\))'
