@@ -23,9 +23,12 @@ type Purpose string
 const (
 	PurposeServer Purpose = "server"
 	PurposeClient Purpose = "client"
+	// PurposeCodeSigning issues a leaf with only the codeSigning EKU and no SANs.
+	PurposeCodeSigning Purpose = "codesigning"
 
-	DefaultServerDays = 825
-	DefaultClientDays = 5 * 365
+	DefaultServerDays      = 825
+	DefaultCodeSigningDays = 825
+	DefaultClientDays      = 5 * 365
 )
 
 // LeafRequest configures leaf certificate issuance.
@@ -59,6 +62,9 @@ func IssueLeaf(issuerChainPEM, issuerKeyPEM, password []byte, req LeafRequest) (
 	}
 	if req.Purpose == PurposeServer && len(req.SANs) == 0 {
 		return nil, errors.New("at least one SAN is required for server certificate")
+	}
+	if req.Purpose != PurposeServer && len(req.SANs) > 0 {
+		return nil, fmt.Errorf("SANs are not allowed for %s certificate", req.Purpose)
 	}
 	if req.Days <= 0 {
 		return nil, fmt.Errorf("days must be positive, got %d", req.Days)
@@ -180,6 +186,8 @@ func purposeToEKU(p Purpose) (x509.ExtKeyUsage, error) {
 		return x509.ExtKeyUsageServerAuth, nil
 	case PurposeClient:
 		return x509.ExtKeyUsageClientAuth, nil
+	case PurposeCodeSigning:
+		return x509.ExtKeyUsageCodeSigning, nil
 	default:
 		return 0, fmt.Errorf("unsupported purpose %q", p)
 	}

@@ -37,6 +37,9 @@ type cliRoot struct {
 	Client struct {
 		Issue clientIssueCmd `cmd:"" help:"Issue a client certificate."`
 	} `cmd:"" help:"Client certificate operations."`
+	Codesign struct {
+		Issue codesignIssueCmd `cmd:"" help:"Issue a code-signing certificate."`
+	} `cmd:"" help:"Code-signing certificate operations."`
 	Secret struct {
 		Generate secretGenerateCmd `cmd:"" name:"generate" help:"Generate random secret fields into a new 1Password item."`
 	} `cmd:"" help:"Secret item operations."`
@@ -101,6 +104,27 @@ type clientIssueCmd struct {
 	Days     int    `default:"1825" name:"days" help:"Validity period in days."`
 	Force    bool   `name:"force" help:"Overwrite existing output."`
 	AuditCSV string `name:"audit-csv" help:"Optional CSV file for issued certificate audit log."`
+}
+
+type codesignIssueCmd struct {
+	Issuer string `required:"" name:"issuer" help:"Issuer CA reference (op://vault/item)."`
+	CN     string `required:"" name:"cn" help:"Certificate Common Name."`
+	Out    string `required:"" name:"out" help:"Output destination (op://vault/item)."`
+	Days   int    `default:"825" name:"days" help:"Validity period in days."`
+}
+
+// Validate rejects non-positive --days and non-op:// --out before any store access.
+func (c *codesignIssueCmd) Validate() error {
+	if strings.TrimSpace(c.CN) == "" {
+		return fmt.Errorf("--cn must not be empty")
+	}
+	if err := validateDays(c.Days); err != nil {
+		return err
+	}
+	if !store.IsOpRef(c.Out) {
+		return fmt.Errorf("--out %q must use op:// scheme", c.Out)
+	}
+	return nil
 }
 
 // Validate rejects non-positive --days before any store access.
@@ -276,6 +300,19 @@ func run(args []string, deps runtimeDeps) int {
 			OutRef:    cli.Client.Issue.Out,
 			Days:      cli.Client.Issue.Days,
 			Force:     cli.Client.Issue.Force,
+		})
+		if err != nil {
+			fmt.Fprintln(deps.stderr, err)
+			return 1
+		}
+		fmt.Fprintf(deps.stdout, "serial=%s not_after=%s\n", res.Serial, res.NotAfter.Format(time.RFC3339))
+	case "codesign issue":
+		svc := certs.NewService(st, nil, nil)
+		res, err := svc.IssueCodeSigning(ctx, certs.IssueCodeSigningRequest{
+			IssuerRef: cli.Codesign.Issue.Issuer,
+			CN:        cli.Codesign.Issue.CN,
+			OutRef:    cli.Codesign.Issue.Out,
+			Days:      cli.Codesign.Issue.Days,
 		})
 		if err != nil {
 			fmt.Fprintln(deps.stderr, err)

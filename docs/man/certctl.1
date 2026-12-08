@@ -107,6 +107,28 @@ is
 .B \-\-force
 overwrites local files only.
 .TP
+.BI "certctl codesign issue \-\-issuer " op://vault/item " \-\-cn " cn " \-\-out " op://vault/item " \fR[\fP\-\-days\~\fIdays\fP\fR]\fP
+Issue an EC P-256
+.B codeSigning
+leaf certificate into a 1Password item. The issuer must carry the
+.B codeSigning
+EKU. The leaf has no SANs.
+.B \-\-out
+must be an
+.I op://vault/item
+and must not already exist. Default
+.B \-\-days
+is
+.BR 825 .
+Use
+.B certctl fetch
+to write
+.IR <cn>.crt ,
+.IR <cn>.key ,
+and
+.I root.crt
+to a local directory.
+.TP
 .BI "certctl client issue \-\-issuer " op://vault/item " \-\-cn " cn " \-\-out " dest \fR[\fP\-\-days\~\fIdays\fP\fR] [\fP\-\-force\fR] [\fP\-\-audit\-csv\~\fIpath\fP\fR]\fP
 Issue an EC P-256
 .B clientAuth

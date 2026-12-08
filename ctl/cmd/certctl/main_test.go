@@ -24,6 +24,8 @@ import (
 type fakeStore struct {
 	issuers map[string]*store.IssuerBundle
 	secrets map[string]store.SecretBundle
+	leaves  map[string]*store.LeafBundle
+	puts    int
 	fs      store.FSStore
 }
 
@@ -59,10 +61,29 @@ func (f *fakeStore) GetCAChain(ctx context.Context, ref string) ([]byte, error) 
 }
 
 func (f *fakeStore) GetLeaf(ctx context.Context, ref string) (*store.LeafBundle, error) {
+	if store.IsOpRef(ref) {
+		b, ok := f.leaves[ref]
+		if !ok {
+			return nil, os.ErrNotExist
+		}
+		return b, nil
+	}
 	return f.fs.GetLeaf(ctx, ref)
 }
 
 func (f *fakeStore) PutLeaf(ctx context.Context, ref string, bundle store.LeafBundle, force bool) error {
+	f.puts++
+	if store.IsOpRef(ref) {
+		if _, exists := f.leaves[ref]; exists && !force {
+			return store.ErrAlreadyExists
+		}
+		if f.leaves == nil {
+			f.leaves = make(map[string]*store.LeafBundle)
+		}
+		cp := bundle
+		f.leaves[ref] = &cp
+		return nil
+	}
 	return f.fs.PutLeaf(ctx, ref, bundle, force)
 }
 
@@ -84,6 +105,11 @@ func (f *fakeStore) PutSecret(_ context.Context, ref string, bundle store.Secret
 }
 
 func makeFakeIssuer(t *testing.T) *store.IssuerBundle {
+	t.Helper()
+	return makeFakeIssuerEKU(t, x509.ExtKeyUsageClientAuth)
+}
+
+func makeFakeIssuerEKU(t *testing.T, eku x509.ExtKeyUsage) *store.IssuerBundle {
 	t.Helper()
 	now := time.Now().UTC().Add(-time.Hour)
 	rootKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -115,7 +141,7 @@ func makeFakeIssuer(t *testing.T) *store.IssuerBundle {
 		NotBefore:             now,
 		NotAfter:              now.Add(10 * 365 * 24 * time.Hour),
 		KeyUsage:              x509.KeyUsageCertSign,
-		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+		ExtKeyUsage:           []x509.ExtKeyUsage{eku},
 		BasicConstraintsValid: true,
 		IsCA:                  true,
 		MaxPathLenZero:        true,
@@ -359,5 +385,68 @@ func TestCertctlSecretGenerate(t *testing.T) {
 	}, deps)
 	if code != 2 {
 		t.Fatalf("expected exit 2 for invalid spec, got %d", code)
+	}
+}
+
+func TestCertctlCodesignIssue(t *testing.T) {
+	st := &fakeStore{
+		issuers: map[string]*store.IssuerBundle{
+			"op://infra/rauc": makeFakeIssuerEKU(t, x509.ExtKeyUsageCodeSigning),
+		},
+	}
+	var outBuf, errBuf bytes.Buffer
+	storeCalls := 0
+	deps := runtimeDeps{
+		newStore: func(store.LookupEnv) store.Store { storeCalls++; return st },
+		lookup:   func(string) (string, bool) { return "", false },
+		stdout:   &outBuf,
+		stderr:   &errBuf,
+	}
+	args := []string{
+		"codesign", "issue",
+		"--issuer", "op://infra/rauc",
+		"--cn", "kova-rauc-signing",
+		"--out", "op://v/kova-rauc-signing",
+	}
+
+	if code := run(args, deps); code != 0 {
+		t.Fatalf("expected exit 0, got %d (stderr=%s)", code, errBuf.String())
+	}
+	out := outBuf.String()
+	if !strings.HasPrefix(out, "serial=") || !strings.Contains(out, " not_after=") || strings.Count(out, "\n") != 1 {
+		t.Fatalf("unexpected stdout: %q", out)
+	}
+	bundle := st.leaves["op://v/kova-rauc-signing"]
+	if bundle == nil {
+		t.Fatal("leaf not stored")
+	}
+	if strings.Contains(out+errBuf.String(), "PRIVATE KEY") || strings.Contains(out, string(bundle.KeyPEM)) {
+		t.Fatal("key material leaked to output")
+	}
+
+	// Existing output item exits 1.
+	outBuf.Reset()
+	errBuf.Reset()
+	if code := run(args, deps); code != 1 {
+		t.Fatalf("expected exit 1 for existing item, got %d", code)
+	}
+
+	// Usage errors exit 2 before any store call.
+	storeCalls, st.puts = 0, 0
+	bad := [][]string{
+		append(append([]string{}, args...), "--days", "0"),
+		{"codesign", "issue", "--issuer", "op://infra/rauc", "--out", "op://v/x"},
+		{"codesign", "issue", "--issuer", "op://infra/rauc", "--cn", "", "--out", "op://v/x"},
+		{"codesign", "issue", "--issuer", "op://infra/rauc", "--cn", "x"},
+		{"codesign", "issue", "--cn", "x", "--out", "op://v/x"},
+		{"codesign", "issue", "--issuer", "op://infra/rauc", "--cn", "x", "--out", t.TempDir()},
+	}
+	for _, a := range bad {
+		if code := run(a, deps); code != 2 {
+			t.Fatalf("%v: expected exit 2, got %d", a, code)
+		}
+	}
+	if storeCalls != 0 || st.puts != 0 {
+		t.Fatalf("store used on usage error: newStore=%d puts=%d", storeCalls, st.puts)
 	}
 }

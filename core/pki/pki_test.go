@@ -8,6 +8,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"math/big"
+	"strings"
 	"testing"
 	"time"
 
@@ -114,5 +115,99 @@ func TestIssueLeafAndVerify(t *testing.T) {
 		Now:        now,
 	}); err == nil {
 		t.Fatal("expected error for non-CA issuer")
+	}
+}
+
+func TestIssueLeafCodeSigning(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	chain, key, pass := makeTestCA(t, []x509.ExtKeyUsage{x509.ExtKeyUsageCodeSigning}, now.Add(3650*24*time.Hour), true)
+
+	a, err := pki.IssueLeaf(chain, key, pass, pki.LeafRequest{
+		Purpose:    pki.PurposeCodeSigning,
+		CommonName: "kova-rauc-signing",
+		Days:       30,
+		Now:        now,
+	})
+	if err != nil {
+		t.Fatalf("IssueLeaf codesigning failed: %v", err)
+	}
+	leaf := a.Leaf
+	if pk, ok := leaf.PublicKey.(*ecdsa.PublicKey); !ok || pk.Curve != elliptic.P256() {
+		t.Fatalf("expected EC P-256 leaf key, got %T", leaf.PublicKey)
+	}
+	if len(leaf.ExtKeyUsage) != 1 || leaf.ExtKeyUsage[0] != x509.ExtKeyUsageCodeSigning {
+		t.Fatalf("unexpected EKU: %v", leaf.ExtKeyUsage)
+	}
+	if leaf.KeyUsage != x509.KeyUsageDigitalSignature {
+		t.Fatalf("unexpected key usage: %v", leaf.KeyUsage)
+	}
+	if leaf.IsCA {
+		t.Fatal("leaf must not be a CA")
+	}
+	if len(leaf.DNSNames) != 0 || len(leaf.IPAddresses) != 0 || len(leaf.EmailAddresses) != 0 || len(leaf.URIs) != 0 {
+		t.Fatal("leaf must have no SANs")
+	}
+	if !leaf.NotAfter.Equal(now.Add(30 * 24 * time.Hour)) {
+		t.Fatalf("NotAfter = %s, want now+30d", leaf.NotAfter)
+	}
+
+	b, err := pki.IssueLeaf(chain, key, pass, pki.LeafRequest{
+		Purpose:    pki.PurposeCodeSigning,
+		CommonName: "kova-rauc-signing",
+		Days:       30,
+		Now:        now,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if leaf.SerialNumber.Cmp(b.Leaf.SerialNumber) == 0 {
+		t.Fatal("serials must be random")
+	}
+
+	roots := x509.NewCertPool()
+	roots.AddCert(a.Root)
+	inters := x509.NewCertPool()
+	inters.AddCert(a.Issuer)
+	if _, err := leaf.Verify(x509.VerifyOptions{
+		Roots:         roots,
+		Intermediates: inters,
+		CurrentTime:   now,
+		KeyUsages:     []x509.ExtKeyUsage{x509.ExtKeyUsageCodeSigning},
+	}); err != nil {
+		t.Fatalf("leaf does not verify for codeSigning: %v", err)
+	}
+}
+
+func TestIssueLeafCodeSigningRejectsBadInput(t *testing.T) {
+	now := time.Now().UTC()
+	chain, key, pass := makeTestCA(t, []x509.ExtKeyUsage{x509.ExtKeyUsageCodeSigning}, now.Add(3650*24*time.Hour), true)
+	tlsChain, tlsKey, tlsPass := makeTestCA(t, []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, now.Add(3650*24*time.Hour), true)
+
+	cases := []struct {
+		name  string
+		chain []byte
+		key   []byte
+		pass  []byte
+		req   pki.LeafRequest
+		msg   string
+	}{
+		{"SANs", chain, key, pass, pki.LeafRequest{Purpose: pki.PurposeCodeSigning, CommonName: "cs", SANs: []string{"a.example"}, Days: 30, Now: now}, "SANs"},
+		{"client SANs", chain, key, pass, pki.LeafRequest{Purpose: pki.PurposeClient, CommonName: "cs", SANs: []string{"a.example"}, Days: 30, Now: now}, "SANs"},
+		{"empty CN", chain, key, pass, pki.LeafRequest{Purpose: pki.PurposeCodeSigning, CommonName: "", Days: 30, Now: now}, "common name"},
+		{"zero days", chain, key, pass, pki.LeafRequest{Purpose: pki.PurposeCodeSigning, CommonName: "cs", Days: 0, Now: now}, "days must be positive"},
+		{"negative days", chain, key, pass, pki.LeafRequest{Purpose: pki.PurposeCodeSigning, CommonName: "cs", Days: -1, Now: now}, "days must be positive"},
+		{"issuer lacks codeSigning", tlsChain, tlsKey, tlsPass, pki.LeafRequest{Purpose: pki.PurposeCodeSigning, CommonName: "cs", Days: 30, Now: now}, ""},
+	}
+	for _, tc := range cases {
+		got, err := pki.IssueLeaf(tc.chain, tc.key, tc.pass, tc.req)
+		if err == nil {
+			t.Fatalf("%s: expected error", tc.name)
+		}
+		if got != nil {
+			t.Fatalf("%s: expected no leaf on error", tc.name)
+		}
+		if tc.msg != "" && !strings.Contains(err.Error(), tc.msg) {
+			t.Fatalf("%s: error %q missing %q", tc.name, err, tc.msg)
+		}
 	}
 }

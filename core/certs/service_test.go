@@ -30,6 +30,7 @@ type memStore struct {
 	leaves  map[string]*store.LeafBundle
 	fs      store.FSStore
 	failPut bool
+	puts    int
 }
 
 func newMemStore() *memStore {
@@ -85,6 +86,7 @@ func (m *memStore) GetLeaf(ctx context.Context, ref string) (*store.LeafBundle, 
 }
 
 func (m *memStore) PutLeaf(ctx context.Context, ref string, bundle store.LeafBundle, force bool) error {
+	m.puts++
 	if m.failPut {
 		return errors.New("injected store failure")
 	}
@@ -426,5 +428,88 @@ func TestRejectsInvalidInputsAndPreservesState(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(outDir, "d1.crt")); !errors.Is(err, os.ErrNotExist) && !strings.Contains(err.Error(), "no such file") {
 		t.Fatalf("unexpected file created for failed issuance: err=%v", err)
+	}
+}
+
+func TestIssueCodeSigningStoresLeaf(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	st := newMemStore()
+	st.issuers["op://infra/rauc"] = buildCA(t, []x509.ExtKeyUsage{x509.ExtKeyUsageCodeSigning}, now.Add(5*365*24*time.Hour), true, true)
+	svc := certs.NewService(st, nil, func() time.Time { return now })
+
+	res, err := svc.IssueCodeSigning(context.Background(), certs.IssueCodeSigningRequest{
+		IssuerRef: "op://infra/rauc",
+		CN:        "kova-rauc-signing",
+		OutRef:    "op://infra/kova-rauc-signing",
+	})
+	if err != nil {
+		t.Fatalf("IssueCodeSigning failed: %v", err)
+	}
+	if st.puts != 1 || len(st.leaves) != 1 {
+		t.Fatalf("expected one PutLeaf call and one stored leaf, got puts=%d leaves=%d", st.puts, len(st.leaves))
+	}
+	b := st.leaves["op://infra/kova-rauc-signing"]
+	if b == nil {
+		t.Fatal("leaf not stored at out ref")
+	}
+	if b.Name != "kova-rauc-signing" || len(b.ChainPEM) == 0 || len(b.RootPEM) == 0 {
+		t.Fatalf("unexpected bundle: name=%q", b.Name)
+	}
+	if blk, _ := pem.Decode(b.KeyPEM); blk == nil || blk.Type == "ENCRYPTED PRIVATE KEY" {
+		t.Fatal("leaf key must be an unencrypted PEM")
+	}
+	chain, err := pki.ParseChainPEM(b.ChainPEM)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaf := chain[0]
+	if !leaf.NotAfter.Equal(now.Add(825 * 24 * time.Hour)) {
+		t.Fatalf("NotAfter = %s, want now+825d", leaf.NotAfter)
+	}
+	if res.Serial != strings.ToLower(leaf.SerialNumber.Text(16)) || !res.NotAfter.Equal(leaf.NotAfter) {
+		t.Fatalf("result mismatch: %+v", res)
+	}
+}
+
+func TestIssueCodeSigningRejectsInvalidAndPreservesState(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	st := newMemStore()
+	st.issuers["op://infra/rauc"] = buildCA(t, []x509.ExtKeyUsage{x509.ExtKeyUsageCodeSigning}, now.Add(5*365*24*time.Hour), true, true)
+	st.issuers["op://infra/tls"] = buildCA(t, []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, now.Add(5*365*24*time.Hour), true, true)
+	existing := &store.LeafBundle{Name: "old", ChainPEM: []byte("old-chain"), KeyPEM: []byte("old-key"), RootPEM: []byte("old-root")}
+	st.leaves["op://infra/existing"] = existing
+	svc := certs.NewService(st, nil, func() time.Time { return now })
+
+	cases := []struct {
+		name string
+		req  certs.IssueCodeSigningRequest
+		want error
+		msg  string
+	}{
+		{"non-op issuer", certs.IssueCodeSigningRequest{IssuerRef: "/tmp/ca", CN: "cs", OutRef: "op://infra/new"}, nil, "op://"},
+		{"non-op out", certs.IssueCodeSigningRequest{IssuerRef: "op://infra/rauc", CN: "cs", OutRef: "/tmp/out"}, nil, "op://"},
+		{"empty out", certs.IssueCodeSigningRequest{IssuerRef: "op://infra/rauc", CN: "cs"}, nil, "op://"},
+		{"negative days", certs.IssueCodeSigningRequest{IssuerRef: "op://infra/rauc", CN: "cs", OutRef: "op://infra/new", Days: -1}, nil, "days must be positive"},
+		{"issuer without codeSigning", certs.IssueCodeSigningRequest{IssuerRef: "op://infra/tls", CN: "cs", OutRef: "op://infra/new"}, nil, "incompatible key usage"},
+		{"existing item", certs.IssueCodeSigningRequest{IssuerRef: "op://infra/rauc", CN: "cs", OutRef: "op://infra/existing"}, store.ErrAlreadyExists, ""},
+	}
+	for _, tc := range cases {
+		res, err := svc.IssueCodeSigning(context.Background(), tc.req)
+		if err == nil || res != nil {
+			t.Fatalf("%s: expected error and nil result, got res=%v err=%v", tc.name, res, err)
+		}
+		if tc.msg != "" && !strings.Contains(err.Error(), tc.msg) {
+			t.Fatalf("%s: error %q missing %q", tc.name, err, tc.msg)
+		}
+		if tc.want != nil && !errors.Is(err, tc.want) {
+			t.Fatalf("%s: expected %v, got %v", tc.name, tc.want, err)
+		}
+	}
+	if len(st.leaves) != 1 || st.leaves["op://infra/existing"] == nil {
+		t.Fatalf("store gained or lost items: %d", len(st.leaves))
+	}
+	got := st.leaves["op://infra/existing"]
+	if string(got.ChainPEM) != "old-chain" || string(got.KeyPEM) != "old-key" || string(got.RootPEM) != "old-root" {
+		t.Fatal("existing item was modified")
 	}
 }

@@ -52,6 +52,14 @@ type IssueClientRequest struct {
 	Force     bool
 }
 
+// IssueCodeSigningRequest configures codeSigning leaf issuance into 1Password.
+type IssueCodeSigningRequest struct {
+	IssuerRef string
+	CN        string
+	OutRef    string
+	Days      int // 0 uses DefaultCodeSigningDays (825)
+}
+
 // IssueResult summarizes an issued leaf certificate.
 type IssueResult struct {
 	Serial       string
@@ -102,6 +110,26 @@ func (s *Service) IssueClient(ctx context.Context, req IssueClientRequest) (*Iss
 	}
 	return s.issue(ctx, req.IssuerRef, req.OutRef, req.Force, pki.LeafRequest{
 		Purpose:    pki.PurposeClient,
+		CommonName: req.CN,
+		Days:       days,
+		Now:        s.now().UTC(),
+	})
+}
+
+// IssueCodeSigning issues an EC P-256 codeSigning leaf certificate into an
+// op:// item. It never overwrites an existing item.
+func (s *Service) IssueCodeSigning(ctx context.Context, req IssueCodeSigningRequest) (*IssueResult, error) {
+	if !store.IsOpRef(req.OutRef) {
+		return nil, fmt.Errorf("output ref %q must use op:// scheme", req.OutRef)
+	}
+	days := req.Days
+	if days == 0 {
+		days = pki.DefaultCodeSigningDays
+	} else if days < 0 {
+		return nil, fmt.Errorf("days must be positive, got %d", req.Days)
+	}
+	return s.issue(ctx, req.IssuerRef, req.OutRef, false, pki.LeafRequest{
+		Purpose:    pki.PurposeCodeSigning,
 		CommonName: req.CN,
 		Days:       days,
 		Now:        s.now().UTC(),
