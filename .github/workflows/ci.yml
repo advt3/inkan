@@ -1,5 +1,7 @@
 name: CI
 
+# A merge fires both `pull_request: closed` and `push` to main.
+# Leave `closed` out of the PR types so a merge runs CI once, via `push`.
 on:
   pull_request:
     branches: [main]
