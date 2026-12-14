@@ -43,7 +43,7 @@ func NewSDKClient(ctx context.Context, lookup LookupEnv) (OpClient, error) {
 	} else {
 		opt = onepassword.WithDesktopAppIntegration(account)
 	}
-	c, err := onepassword.NewClient(ctx, opt)
+	c, err := onepassword.NewClient(ctx, opt, onepassword.WithIntegrationInfo("inkan", "v0.1.0"))
 	if err != nil {
 		return nil, fmt.Errorf("init 1Password client: %w", err)
 	}
