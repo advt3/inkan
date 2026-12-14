@@ -1,6 +1,12 @@
 version: "3"
 
 tasks:
+  default:
+    desc: List available tasks
+    silent: true
+    cmds:
+      - task --list
+
   test:
     desc: Run all Go tests across workspace modules
     cmds:
@@ -16,3 +22,29 @@ tasks:
     desc: Install certctl binary
     cmds:
       - go install ./ctl/cmd/certctl
+
+  ci:coverage:
+    desc: Run tests and enforce minimum coverage gate (>= 60%)
+    vars:
+      MIN_COVERAGE: "60.0"
+    cmds:
+      - defer: rm -f coverage.out
+      - go test -coverprofile=coverage.out ./core/... ./ctl/...
+      - |
+        total=$(go tool cover -func=coverage.out | awk '/^total:/ {gsub(/%/, "", $3); print $3}')
+        echo "Total coverage: ${total}%"
+        awk -v t="$total" -v min="{{.MIN_COVERAGE}}" 'BEGIN { exit (t + 0 < min + 0) }'
+
+  ci:vuln:
+    desc: Run govulncheck across workspace modules
+    cmds:
+      - (cd core && govulncheck ./...)
+      - (cd ctl && govulncheck ./...)
+
+  ci:all:
+    desc: Run all CI checks locally
+    cmds:
+      - task: check
+      - task: test
+      - task: ci:coverage
+      - task: ci:vuln
