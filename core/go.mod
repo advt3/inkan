@@ -5,6 +5,7 @@ go 1.26.0
 require (
 	github.com/1password/onepassword-sdk-go v0.5.0
 	go.step.sm/crypto v0.92.1
+	software.sslmate.com/src/go-pkcs12 v0.8.0
 )
 
 require (

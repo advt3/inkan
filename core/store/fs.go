@@ -55,14 +55,7 @@ func (s *FSStore) GetLeaf(_ context.Context, ref string) (*LeafBundle, error) {
 // PutLeaf atomically writes <cn>.key (0600), <cn>.crt (0644), and root.crt (0644)
 // to dir. Bundles containing any CA certificate are rejected.
 func (s *FSStore) PutLeaf(_ context.Context, dir string, bundle LeafBundle, force bool) error {
-	isCA, err := pki.HasCACert(bundle.ChainPEM)
-	if err != nil {
-		return fmt.Errorf("inspect leaf chain: %w", err)
-	}
-	if isCA {
-		return errors.New("refusing to store CA certificate in leaf bundle")
-	}
-	if err := validateLeafName(bundle.Name); err != nil {
+	if err := ValidateLeafBundle(bundle); err != nil {
 		return err
 	}
 
@@ -99,9 +92,22 @@ func (s *FSStore) PutLeaf(_ context.Context, dir string, bundle LeafBundle, forc
 	return files.WriteAll(specs)
 }
 
-// validateLeafName rejects names that would escape the output directory or
+// ValidateLeafBundle checks that bundle does not contain a CA certificate and
+// has a safe leaf name for directory output.
+func ValidateLeafBundle(bundle LeafBundle) error {
+	isCA, err := pki.HasCACert(bundle.ChainPEM)
+	if err != nil {
+		return fmt.Errorf("inspect leaf chain: %w", err)
+	}
+	if isCA {
+		return errors.New("refusing to store CA certificate in leaf bundle")
+	}
+	return ValidateLeafName(bundle.Name)
+}
+
+// ValidateLeafName rejects names that would escape the output directory or
 // collide with root.crt.
-func validateLeafName(name string) error {
+func ValidateLeafName(name string) error {
 	if name == "" {
 		return errors.New("leaf name is required for directory output")
 	}

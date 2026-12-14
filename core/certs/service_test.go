@@ -1,6 +1,7 @@
 package certs_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -23,6 +24,7 @@ import (
 	"github.com/advt3/inkan/core/pki"
 	"github.com/advt3/inkan/core/store"
 	"go.step.sm/crypto/pemutil"
+	pkcs12 "software.sslmate.com/src/go-pkcs12"
 )
 
 type memStore struct {
@@ -511,5 +513,165 @@ func TestIssueCodeSigningRejectsInvalidAndPreservesState(t *testing.T) {
 	got := st.leaves["op://infra/existing"]
 	if string(got.ChainPEM) != "old-chain" || string(got.KeyPEM) != "old-key" || string(got.RootPEM) != "old-root" {
 		t.Fatal("existing item was modified")
+	}
+}
+
+func TestServicePKCS12Export(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	st := newMemStore()
+	st.issuers["op://infra/tls"] = buildCA(t, []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, now.Add(5*365*24*time.Hour), true, true)
+	svc := certs.NewService(st, nil, func() time.Time { return now })
+
+	if _, err := svc.IssueServer(context.Background(), certs.IssueServerRequest{
+		IssuerRef: "op://infra/tls",
+		CN:        "api.example.com",
+		SANs:      []string{"api.example.com"},
+		OutRef:    "op://apps/api-tls",
+	}); err != nil {
+		t.Fatalf("IssueServer: %v", err)
+	}
+	leafBundle := st.leaves["op://apps/api-tls"]
+
+	const password = "p12-test-password"
+
+	// Good Fetch (pkcs12).
+	fetchDir := t.TempDir()
+	if err := svc.Fetch(context.Background(), certs.FetchRequest{
+		Ref:      "op://apps/api-tls",
+		OutDir:   fetchDir,
+		Format:   "pkcs12",
+		Password: password,
+	}); err != nil {
+		t.Fatalf("Fetch(pkcs12): %v", err)
+	}
+	p12Path := filepath.Join(fetchDir, "api.example.com.p12")
+	info, err := os.Stat(p12Path)
+	if err != nil {
+		t.Fatalf("stat %s: %v", p12Path, err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("expected mode 0600, got %o", info.Mode().Perm())
+	}
+	entries, err := os.ReadDir(fetchDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "api.example.com.p12" {
+		t.Fatalf("unexpected files in fetch dir: %v", entries)
+	}
+	p12Bytes, err := os.ReadFile(p12Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decKey, decLeaf, decCAs, err := pkcs12.DecodeChain(p12Bytes, password)
+	if err != nil {
+		t.Fatalf("DecodeChain: %v", err)
+	}
+	ecKey, ok := decKey.(*ecdsa.PrivateKey)
+	if !ok {
+		t.Fatalf("expected *ecdsa.PrivateKey, got %T", decKey)
+	}
+	wantChain, err := pki.ParseChainPEM(leafBundle.ChainPEM)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ecKey.PublicKey.Equal(wantChain[0].PublicKey) || !bytes.Equal(decLeaf.Raw, wantChain[0].Raw) || len(decCAs) != 1 {
+		t.Fatal("decoded keystore contents mismatch")
+	}
+
+	// Existing file without --force returns store.ErrAlreadyExists.
+	err = svc.Fetch(context.Background(), certs.FetchRequest{
+		Ref:      "op://apps/api-tls",
+		OutDir:   fetchDir,
+		Format:   "pkcs12",
+		Password: password,
+	})
+	if !errors.Is(err, store.ErrAlreadyExists) {
+		t.Fatalf("expected store.ErrAlreadyExists, got %v", err)
+	}
+	if err := svc.Fetch(context.Background(), certs.FetchRequest{
+		Ref:      "op://apps/api-tls",
+		OutDir:   fetchDir,
+		Format:   "pkcs12",
+		Password: password,
+		Force:    true,
+	}); err != nil {
+		t.Fatalf("Fetch(pkcs12, Force): %v", err)
+	}
+
+	// Good ExportTruststore.
+	tsDir := t.TempDir()
+	tsPath := filepath.Join(tsDir, "truststore.p12")
+	if err := svc.ExportTruststore(context.Background(), certs.TruststoreRequest{
+		Ref:      "op://infra/tls",
+		OutPath:  tsPath,
+		Password: password,
+	}); err != nil {
+		t.Fatalf("ExportTruststore: %v", err)
+	}
+	tsInfo, err := os.Stat(tsPath)
+	if err != nil {
+		t.Fatalf("stat %s: %v", tsPath, err)
+	}
+	if tsInfo.Mode().Perm() != 0o644 {
+		t.Fatalf("expected truststore mode 0644, got %o", tsInfo.Mode().Perm())
+	}
+	tsBytes, err := os.ReadFile(tsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tsCerts, err := pkcs12.DecodeTrustStore(tsBytes, password)
+	if err != nil {
+		t.Fatalf("DecodeTrustStore: %v", err)
+	}
+	if len(tsCerts) != 2 {
+		t.Fatalf("expected 2 CA certs in truststore, got %d", len(tsCerts))
+	}
+	err = svc.ExportTruststore(context.Background(), certs.TruststoreRequest{
+		Ref:      "op://infra/tls",
+		OutPath:  tsPath,
+		Password: password,
+	})
+	if !errors.Is(err, store.ErrAlreadyExists) {
+		t.Fatalf("expected store.ErrAlreadyExists for truststore, got %v", err)
+	}
+
+	// Bad inputs leave directories unchanged.
+	otherKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherBlock, err := pemutil.Serialize(otherKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.leaves["op://apps/bad-pem"] = &store.LeafBundle{Name: "bad-pem", ChainPEM: []byte("not pem"), KeyPEM: leafBundle.KeyPEM}
+	st.leaves["op://apps/mismatch"] = &store.LeafBundle{Name: "mismatch", ChainPEM: leafBundle.ChainPEM, KeyPEM: pem.EncodeToMemory(otherBlock)}
+	st.issuers["op://infra/bad-ca"] = &store.IssuerBundle{ChainPEM: []byte("not pem")}
+	st.issuers["op://infra/leaf-only"] = &store.IssuerBundle{ChainPEM: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: wantChain[0].Raw})}
+
+	emptyDir := t.TempDir()
+	badFetchReqs := []certs.FetchRequest{
+		{Ref: "op://apps/api-tls", OutDir: emptyDir, Format: "pkcs12", Password: ""},
+		{Ref: "op://apps/bad-pem", OutDir: emptyDir, Format: "pkcs12", Password: password},
+		{Ref: "op://apps/mismatch", OutDir: emptyDir, Format: "pkcs12", Password: password},
+	}
+	for i, req := range badFetchReqs {
+		if err := svc.Fetch(context.Background(), req); err == nil {
+			t.Fatalf("badFetchReqs[%d]: expected error", i)
+		}
+	}
+	badTSReqs := []certs.TruststoreRequest{
+		{Ref: "op://infra/tls", OutPath: filepath.Join(emptyDir, "ts.p12"), Password: ""},
+		{Ref: "op://infra/bad-ca", OutPath: filepath.Join(emptyDir, "ts.p12"), Password: password},
+		{Ref: "op://infra/leaf-only", OutPath: filepath.Join(emptyDir, "ts.p12"), Password: password},
+	}
+	for i, req := range badTSReqs {
+		if err := svc.ExportTruststore(context.Background(), req); err == nil {
+			t.Fatalf("badTSReqs[%d]: expected error", i)
+		}
+	}
+	if left, err := os.ReadDir(emptyDir); err != nil || len(left) != 0 {
+		t.Fatalf("expected emptyDir to remain unchanged, got %v (err=%v)", left, err)
 	}
 }

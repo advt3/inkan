@@ -5,7 +5,7 @@ Go monorepo (`go.work`) for PKI certificate operations backed by 1Password and l
 ## Modules
 
 - `core` (`github.com/advt3/inkan/core`): issuance, PKI verification, 1Password/filesystem stores, and CSV audit logging.
-- `ctl` (`github.com/advt3/inkan/ctl`): `certctl` CLI frontend (`server issue`, `client issue`, `fetch`, `status`).
+- `ctl` (`github.com/advt3/inkan/ctl`): `certctl` CLI frontend (`ca`, `server issue`, `client issue`, `fetch` with `--format pem|pkcs12`, `status`, `secret generate`).
 
 ## Commands
 

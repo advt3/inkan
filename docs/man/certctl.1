@@ -84,6 +84,15 @@ On Linux, writes
 .IR /usr/local/share/ca\-certificates )
 and runs
 .BR update\-ca\-certificates .
+.TP
+.BI "certctl ca truststore \-\-ref " ref " \-\-out " path " \fR[\fB\-\-force\fR] (\fB\-\-password\-env\~\fIvar\fR|\fB\-\-password\-stdin\fR)"
+Export the CA certificate chain (intermediates and root) from an
+.I op://vault/item
+or local PEM path into a PKCS12 truststore at
+.I path
+(mode 0644, PBES2/AES-256-CBC). Refuses to overwrite an existing file unless
+.B \-\-force
+is given.
 .SS "Leaf Certificate Operations"
 .TP
 .BI "certctl server issue \-\-issuer " op://vault/item " \-\-cn " cn " \-\-san " san " \-\-out " dest \fR[\fP\-\-days\~\fIdays\fP\fR] [\fP\-\-force\fR]\fP
@@ -123,10 +132,13 @@ is
 Use
 .B certctl fetch
 to write
-.IR <cn>.crt ,
-.IR <cn>.key ,
+.I <cn>.crt
 and
-.I root.crt
+.I <cn>.key
+(or
+.I <cn>.p12
+with
+.BR "\-\-format pkcs12" )
 to a local directory.
 .TP
 .BI "certctl client issue \-\-issuer " op://vault/item " \-\-cn " cn " \-\-out " dest \fR[\fP\-\-days\~\fIdays\fP\fR] [\fP\-\-force\fR] [\fP\-\-audit\-csv\~\fIpath\fP\fR]\fP
@@ -141,14 +153,23 @@ When
 is given, appends an issuance row to
 .IR path .
 .TP
-.BI "certctl fetch \-\-ref " op://vault/item " \-\-out " dir \fR[\fP\-\-force\fR]\fP
+.BI "certctl fetch \-\-ref " op://vault/item " \-\-out " dir \fR[\fP\-\-force\fR] [\fP\-\-format\~pem|pkcs12\fR] [\fP\-\-password\-env\~\fIvar\fP\fR|\fP\-\-password\-stdin\fR]\fP
 Fetch a leaf bundle from 1Password and write
-.IR <name>.crt ,
-.IR <name>.key ,
+.I <name>.crt
 and
-.I root.crt
+.I <name>.key
 to
-.IR dir .
+.IR dir
+(default
+.BR "\-\-format pem" ).
+With
+.BR "\-\-format pkcs12" ,
+writes only
+.I <name>.p12
+(mode 0600, PBES2/AES-256-CBC) using the password from
+.B \-\-password\-env
+or
+.BR \-\-password\-stdin .
 .TP
 .BI "certctl status \-\-ref " ref
 Inspect a leaf certificate from an
