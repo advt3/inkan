@@ -450,3 +450,225 @@ func TestCertctlCodesignIssue(t *testing.T) {
 		t.Fatalf("store used on usage error: newStore=%d puts=%d", storeCalls, st.puts)
 	}
 }
+
+func TestCertctlFetchPKCS12(t *testing.T) {
+	st := &fakeStore{
+		issuers: map[string]*store.IssuerBundle{
+			"op://infra/tls": makeFakeIssuerEKU(t, x509.ExtKeyUsageServerAuth),
+		},
+	}
+	var outBuf, errBuf bytes.Buffer
+	deps := runtimeDeps{
+		newStore: func(store.LookupEnv) store.Store { return st },
+		lookup: func(k string) (string, bool) {
+			if k == "P12_PASS" {
+				return "super-secret-p12", true
+			}
+			return "", false
+		},
+		stdout: &outBuf,
+		stderr: &errBuf,
+	}
+
+	if code := run([]string{
+		"server", "issue",
+		"--issuer", "op://infra/tls",
+		"--cn", "api.example.com",
+		"--san", "api.example.com",
+		"--out", "op://apps/api-tls",
+	}, deps); code != 0 {
+		t.Fatalf("server issue failed: %s", errBuf.String())
+	}
+
+	outDir := t.TempDir()
+	outBuf.Reset()
+	errBuf.Reset()
+	if code := run([]string{
+		"fetch",
+		"--ref", "op://apps/api-tls",
+		"--out", outDir,
+		"--format", "pkcs12",
+		"--password-env", "P12_PASS",
+	}, deps); code != 0 {
+		t.Fatalf("fetch pkcs12 failed (%d): %s", code, errBuf.String())
+	}
+	if strings.Contains(outBuf.String()+errBuf.String(), "super-secret-p12") {
+		t.Fatal("password leaked to output")
+	}
+
+	p12Path := filepath.Join(outDir, "api.example.com.p12")
+	info, err := os.Stat(p12Path)
+	if err != nil {
+		t.Fatalf("stat %s: %v", p12Path, err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("expected mode 0600, got %o", info.Mode().Perm())
+	}
+	entries, err := os.ReadDir(outDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "api.example.com.p12" {
+		t.Fatalf("expected only api.example.com.p12 in %s, got %v", outDir, entries)
+	}
+	data, err := os.ReadFile(p12Path)
+	if err != nil || len(data) == 0 || data[0] != 0x30 {
+		t.Fatalf("expected non-empty DER PKCS12 file, len=%d err=%v", len(data), err)
+	}
+
+	// Existing file refused without --force.
+	outBuf.Reset()
+	errBuf.Reset()
+	if code := run([]string{
+		"fetch",
+		"--ref", "op://apps/api-tls",
+		"--out", outDir,
+		"--format", "pkcs12",
+		"--password-env", "P12_PASS",
+	}, deps); code != 1 {
+		t.Fatalf("expected exit 1 when .p12 exists without --force, got %d", code)
+	}
+
+	// Overwrite with --force and --password-stdin (CRLF stripped).
+	deps.stdin = strings.NewReader("stdin-secret\r\n")
+	outBuf.Reset()
+	errBuf.Reset()
+	if code := run([]string{
+		"fetch",
+		"--ref", "op://apps/api-tls",
+		"--out", outDir,
+		"--format", "pkcs12",
+		"--password-stdin",
+		"--force",
+	}, deps); code != 0 {
+		t.Fatalf("fetch pkcs12 --force --password-stdin failed (%d): %s", code, errBuf.String())
+	}
+	if strings.Contains(outBuf.String()+errBuf.String(), "stdin-secret") {
+		t.Fatal("stdin password leaked to output")
+	}
+}
+
+func TestCertctlCATruststore(t *testing.T) {
+	issuer := makeFakeIssuerEKU(t, x509.ExtKeyUsageServerAuth)
+	st := &fakeStore{
+		issuers: map[string]*store.IssuerBundle{
+			"op://infra/tls": issuer,
+		},
+	}
+	var outBuf, errBuf bytes.Buffer
+	deps := runtimeDeps{
+		newStore: func(store.LookupEnv) store.Store { return st },
+		lookup: func(k string) (string, bool) {
+			if k == "TS_PASS" {
+				return "truststore-secret", true
+			}
+			return "", false
+		},
+		stdout: &outBuf,
+		stderr: &errBuf,
+	}
+
+	outDir := t.TempDir()
+	tsPath := filepath.Join(outDir, "truststore.p12")
+	if code := run([]string{
+		"ca", "truststore",
+		"--ref", "op://infra/tls",
+		"--out", tsPath,
+		"--password-env", "TS_PASS",
+	}, deps); code != 0 {
+		t.Fatalf("ca truststore failed (%d): %s", code, errBuf.String())
+	}
+	if strings.Contains(outBuf.String()+errBuf.String(), "truststore-secret") {
+		t.Fatal("password leaked to output")
+	}
+	info, err := os.Stat(tsPath)
+	if err != nil {
+		t.Fatalf("stat %s: %v", tsPath, err)
+	}
+	if info.Mode().Perm() != 0o644 {
+		t.Fatalf("expected mode 0644, got %o", info.Mode().Perm())
+	}
+	data, err := os.ReadFile(tsPath)
+	if err != nil || len(data) == 0 || data[0] != 0x30 {
+		t.Fatalf("expected non-empty DER PKCS12 truststore, len=%d err=%v", len(data), err)
+	}
+
+	// Refuses existing file without --force.
+	if code := run([]string{
+		"ca", "truststore",
+		"--ref", "op://infra/tls",
+		"--out", tsPath,
+		"--password-env", "TS_PASS",
+	}, deps); code != 1 {
+		t.Fatalf("expected exit 1 for existing truststore without --force, got %d", code)
+	}
+
+	// Local .crt ref with --force and --password-stdin.
+	caFile := filepath.Join(outDir, "ca.crt")
+	if err := os.WriteFile(caFile, issuer.ChainPEM, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	deps.stdin = strings.NewReader("stdin-ts-secret\n")
+	outBuf.Reset()
+	errBuf.Reset()
+	if code := run([]string{
+		"ca", "truststore",
+		"--ref", caFile,
+		"--out", tsPath,
+		"--password-stdin",
+		"--force",
+	}, deps); code != 0 {
+		t.Fatalf("ca truststore from local .crt failed (%d): %s", code, errBuf.String())
+	}
+}
+
+func TestCertctlPKCS12ValidationErrors(t *testing.T) {
+	st := &fakeStore{}
+	storeCalls := 0
+	var outBuf, errBuf bytes.Buffer
+	deps := runtimeDeps{
+		newStore: func(store.LookupEnv) store.Store { storeCalls++; return st },
+		lookup: func(k string) (string, bool) {
+			if k == "EMPTY_VAR" {
+				return "", true
+			}
+			if k == "OK_VAR" {
+				return "secret", true
+			}
+			return "", false
+		},
+		stdin:  strings.NewReader(""),
+		stdout: &outBuf,
+		stderr: &errBuf,
+	}
+
+	cases := []struct {
+		name  string
+		args  []string
+		stdin string
+	}{
+		{"fetch pkcs12 missing password", []string{"fetch", "--ref", "op://a/b", "--out", "/tmp/x", "--format", "pkcs12"}, ""},
+		{"fetch pkcs12 both password sources", []string{"fetch", "--ref", "op://a/b", "--out", "/tmp/x", "--format", "pkcs12", "--password-env", "OK_VAR", "--password-stdin"}, "secret\n"},
+		{"fetch unknown format", []string{"fetch", "--ref", "op://a/b", "--out", "/tmp/x", "--format", "der"}, ""},
+		{"fetch pem with password-env", []string{"fetch", "--ref", "op://a/b", "--out", "/tmp/x", "--password-env", "OK_VAR"}, ""},
+		{"fetch pem with password-stdin", []string{"fetch", "--ref", "op://a/b", "--out", "/tmp/x", "--password-stdin"}, "secret\n"},
+		{"fetch pkcs12 unset env", []string{"fetch", "--ref", "op://a/b", "--out", "/tmp/x", "--format", "pkcs12", "--password-env", "MISSING_VAR"}, ""},
+		{"fetch pkcs12 empty env", []string{"fetch", "--ref", "op://a/b", "--out", "/tmp/x", "--format", "pkcs12", "--password-env", "EMPTY_VAR"}, ""},
+		{"fetch pkcs12 empty stdin", []string{"fetch", "--ref", "op://a/b", "--out", "/tmp/x", "--format", "pkcs12", "--password-stdin"}, "\n"},
+		{"ca truststore missing password", []string{"ca", "truststore", "--ref", "op://a/b", "--out", "/tmp/ts.p12"}, ""},
+		{"ca truststore both password sources", []string{"ca", "truststore", "--ref", "op://a/b", "--out", "/tmp/ts.p12", "--password-env", "OK_VAR", "--password-stdin"}, "secret\n"},
+		{"ca truststore empty stdin", []string{"ca", "truststore", "--ref", "op://a/b", "--out", "/tmp/ts.p12", "--password-stdin"}, "\r\n"},
+	}
+
+	for _, tc := range cases {
+		outBuf.Reset()
+		errBuf.Reset()
+		deps.stdin = strings.NewReader(tc.stdin)
+		if code := run(tc.args, deps); code != 2 {
+			t.Fatalf("%s: expected exit 2, got %d (stderr=%s)", tc.name, code, errBuf.String())
+		}
+	}
+	if storeCalls != 0 || st.puts != 0 {
+		t.Fatalf("expected no store access on validation errors, got storeCalls=%d puts=%d", storeCalls, st.puts)
+	}
+}

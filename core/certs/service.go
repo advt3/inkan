@@ -6,10 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/advt3/inkan/core/audit"
+	"github.com/advt3/inkan/core/internal/files"
 	"github.com/advt3/inkan/core/pki"
 	"github.com/advt3/inkan/core/store"
 )
@@ -69,9 +72,19 @@ type IssueResult struct {
 
 // FetchRequest configures fetching a leaf bundle from 1Password to a directory.
 type FetchRequest struct {
-	Ref    string
-	OutDir string
-	Force  bool
+	Ref      string
+	OutDir   string
+	Force    bool
+	Format   string // "pem" (default) or "pkcs12"
+	Password string // required when Format is "pkcs12"
+}
+
+// TruststoreRequest configures exporting a CA chain to a PKCS12 truststore.
+type TruststoreRequest struct {
+	Ref      string
+	OutPath  string
+	Password string
+	Force    bool
 }
 
 // StatusResult summarizes a leaf certificate's metadata and validity.
@@ -197,6 +210,18 @@ func (s *Service) Fetch(ctx context.Context, req FetchRequest) error {
 	if store.IsOpRef(req.OutDir) {
 		return fmt.Errorf("fetch output %q must be a local directory", req.OutDir)
 	}
+	switch req.Format {
+	case "", "pem":
+		if req.Password != "" {
+			return errors.New("pkcs12 password is only supported when format is pkcs12")
+		}
+	case "pkcs12":
+		if req.Password == "" {
+			return errors.New("pkcs12 password is required")
+		}
+	default:
+		return fmt.Errorf("unsupported fetch format %q (expected pem or pkcs12)", req.Format)
+	}
 
 	bundle, err := s.store.GetLeaf(ctx, req.Ref)
 	if err != nil {
@@ -209,7 +234,68 @@ func (s *Service) Fetch(ctx context.Context, req FetchRequest) error {
 		}
 		bundle.Name = chain[0].Subject.CommonName
 	}
-	return s.store.PutLeaf(ctx, req.OutDir, *bundle, req.Force)
+	if req.Format != "pkcs12" {
+		return s.store.PutLeaf(ctx, req.OutDir, *bundle, req.Force)
+	}
+
+	if err := store.ValidateLeafBundle(*bundle); err != nil {
+		return err
+	}
+	p12Data, err := pki.EncodePKCS12Keystore(bundle.ChainPEM, bundle.KeyPEM, req.Password)
+	if err != nil {
+		return err
+	}
+
+	outPath := filepath.Join(req.OutDir, bundle.Name+".p12")
+	if err := checkNotExists(outPath, req.Force); err != nil {
+		return err
+	}
+	return files.WriteAll([]files.WriteSpec{{Path: outPath, Data: p12Data, Mode: 0o600}})
+}
+
+// ExportTruststore loads a CA chain from ref (op:// or local .crt) and writes
+// a PKCS12 truststore atomically to OutPath.
+func (s *Service) ExportTruststore(ctx context.Context, req TruststoreRequest) error {
+	if s.store == nil {
+		return errors.New("store is required")
+	}
+	if req.Ref == "" {
+		return errors.New("CA ref is required")
+	}
+	if req.OutPath == "" {
+		return errors.New("output path is required")
+	}
+	if store.IsOpRef(req.OutPath) {
+		return fmt.Errorf("truststore output %q must be a local file path", req.OutPath)
+	}
+	if req.Password == "" {
+		return errors.New("pkcs12 password is required")
+	}
+
+	chainPEM, err := s.store.GetCAChain(ctx, req.Ref)
+	if err != nil {
+		return fmt.Errorf("load CA chain: %w", err)
+	}
+	p12Data, err := pki.EncodePKCS12Truststore(chainPEM, req.Password)
+	if err != nil {
+		return err
+	}
+	if err := checkNotExists(req.OutPath, req.Force); err != nil {
+		return err
+	}
+	return files.WriteAll([]files.WriteSpec{{Path: req.OutPath, Data: p12Data, Mode: 0o644}})
+}
+
+func checkNotExists(path string, force bool) error {
+	if force {
+		return nil
+	}
+	if _, err := os.Stat(path); err == nil {
+		return fmt.Errorf("%w: %s", store.ErrAlreadyExists, path)
+	} else if !os.IsNotExist(err) {
+		return fmt.Errorf("stat %s: %w", path, err)
+	}
+	return nil
 }
 
 // Status inspects a leaf certificate at ref (op:// or local .crt) and returns

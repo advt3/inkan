@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -20,6 +21,7 @@ type runtimeDeps struct {
 	newStore func(lookup store.LookupEnv) store.Store
 	lookup   store.LookupEnv
 	runner   certs.CommandRunner
+	stdin    io.Reader
 	stdout   io.Writer
 	stderr   io.Writer
 }
@@ -30,6 +32,7 @@ type cliRoot struct {
 		IssueIntermediate  caIssueIntermediateCmd  `cmd:"" name:"issue-intermediate" help:"Issue an intermediate CA signed by a Root CA."`
 		RotateIntermediate caRotateIntermediateCmd `cmd:"" name:"rotate-intermediate" help:"Rotate an intermediate CA by issuing a replacement."`
 		Install            caInstallCmd            `cmd:"" name:"install" help:"Install a Root CA certificate into the OS trust store."`
+		Truststore         caTruststoreCmd         `cmd:"" name:"truststore" help:"Export a CA chain to a PKCS12 truststore."`
 	} `cmd:"" help:"Certificate authority operations."`
 	Server struct {
 		Issue serverIssueCmd `cmd:"" help:"Issue a server TLS certificate."`
@@ -71,6 +74,19 @@ type caRotateIntermediateCmd struct {
 type caInstallCmd struct {
 	Ref      string `required:"" name:"ref" help:"CA reference (op://vault/item or local .crt path)."`
 	TrustDir string `name:"trust-dir" help:"Override Linux CA trust directory."`
+}
+
+type caTruststoreCmd struct {
+	Ref           string `required:"" name:"ref" help:"CA reference (op://vault/item or local .crt path)."`
+	Out           string `required:"" name:"out" help:"Output PKCS12 file path."`
+	Force         bool   `name:"force" help:"Overwrite existing output file."`
+	PasswordEnv   string `name:"password-env" help:"Environment variable holding the PKCS12 password."`
+	PasswordStdin bool   `name:"password-stdin" help:"Read the PKCS12 password from stdin."`
+}
+
+// Validate rejects missing or conflicting PKCS12 password flags before any store access.
+func (c *caTruststoreCmd) Validate() error {
+	return validatePKCS12PasswordFlags(c.PasswordEnv, c.PasswordStdin)
 }
 
 // Validate rejects non-positive --days before any store access.
@@ -141,9 +157,61 @@ func validateDays(days int) error {
 }
 
 type fetchCmd struct {
-	Ref   string `required:"" name:"ref" help:"Leaf reference (op://vault/item)."`
-	Out   string `required:"" name:"out" help:"Local output directory."`
-	Force bool   `name:"force" help:"Overwrite existing files."`
+	Ref           string `required:"" name:"ref" help:"Leaf reference (op://vault/item)."`
+	Out           string `required:"" name:"out" help:"Local output directory."`
+	Force         bool   `name:"force" help:"Overwrite existing files."`
+	Format        string `default:"pem" name:"format" help:"Output format (pem or pkcs12)."`
+	PasswordEnv   string `name:"password-env" help:"Environment variable holding the PKCS12 password."`
+	PasswordStdin bool   `name:"password-stdin" help:"Read the PKCS12 password from stdin."`
+}
+
+// Validate checks --format and PKCS12 password flags before any store access.
+func (c *fetchCmd) Validate() error {
+	switch c.Format {
+	case "pem":
+		if c.PasswordEnv != "" || c.PasswordStdin {
+			return errors.New("--password-env and --password-stdin require --format pkcs12")
+		}
+		return nil
+	case "pkcs12":
+		return validatePKCS12PasswordFlags(c.PasswordEnv, c.PasswordStdin)
+	default:
+		return fmt.Errorf("unsupported --format %q (expected pem or pkcs12)", c.Format)
+	}
+}
+
+func validatePKCS12PasswordFlags(passwordEnv string, passwordStdin bool) error {
+	if passwordEnv != "" && passwordStdin {
+		return errors.New("--password-env and --password-stdin are mutually exclusive")
+	}
+	if passwordEnv == "" && !passwordStdin {
+		return errors.New("either --password-env or --password-stdin is required")
+	}
+	return nil
+}
+
+func resolvePKCS12Password(passwordEnv string, deps runtimeDeps) (string, error) {
+	if passwordEnv != "" {
+		val, ok := deps.lookup(passwordEnv)
+		if !ok || val == "" {
+			return "", fmt.Errorf("environment variable %s is unset or empty", passwordEnv)
+		}
+		return val, nil
+	}
+	raw, err := io.ReadAll(deps.stdin)
+	if err != nil {
+		return "", fmt.Errorf("read password from stdin: %w", err)
+	}
+	pw := string(raw)
+	if strings.HasSuffix(pw, "\r\n") {
+		pw = strings.TrimSuffix(pw, "\r\n")
+	} else {
+		pw = strings.TrimSuffix(pw, "\n")
+	}
+	if pw == "" {
+		return "", errors.New("pkcs12 password from stdin must not be empty")
+	}
+	return pw, nil
 }
 
 type statusCmd struct {
@@ -199,6 +267,7 @@ func defaultDeps() runtimeDeps {
 			return store.NewRouter(lookup)
 		},
 		lookup: os.LookupEnv,
+		stdin:  os.Stdin,
 		stdout: os.Stdout,
 		stderr: os.Stderr,
 	}
@@ -221,6 +290,24 @@ func run(args []string, deps runtimeDeps) int {
 	if err != nil {
 		fmt.Fprintln(deps.stderr, err)
 		return 2
+	}
+
+	var pkcs12Password string
+	switch kctx.Command() {
+	case "fetch":
+		if cli.Fetch.Format == "pkcs12" {
+			pkcs12Password, err = resolvePKCS12Password(cli.Fetch.PasswordEnv, deps)
+			if err != nil {
+				fmt.Fprintln(deps.stderr, err)
+				return 2
+			}
+		}
+	case "ca truststore":
+		pkcs12Password, err = resolvePKCS12Password(cli.CA.Truststore.PasswordEnv, deps)
+		if err != nil {
+			fmt.Fprintln(deps.stderr, err)
+			return 2
+		}
 	}
 
 	ctx := context.Background()
@@ -273,6 +360,18 @@ func run(args []string, deps runtimeDeps) int {
 			return 1
 		}
 		fmt.Fprintf(deps.stdout, "installed ref=%s\n", cli.CA.Install.Ref)
+	case "ca truststore":
+		svc := certs.NewService(st, nil, nil)
+		if err := svc.ExportTruststore(ctx, certs.TruststoreRequest{
+			Ref:      cli.CA.Truststore.Ref,
+			OutPath:  cli.CA.Truststore.Out,
+			Password: pkcs12Password,
+			Force:    cli.CA.Truststore.Force,
+		}); err != nil {
+			fmt.Fprintln(deps.stderr, err)
+			return 1
+		}
+		fmt.Fprintf(deps.stdout, "wrote=%s\n", cli.CA.Truststore.Out)
 	case "server issue":
 		svc := certs.NewService(st, nil, nil)
 		res, err := svc.IssueServer(ctx, certs.IssueServerRequest{
@@ -322,9 +421,11 @@ func run(args []string, deps runtimeDeps) int {
 	case "fetch":
 		svc := certs.NewService(st, nil, nil)
 		if err := svc.Fetch(ctx, certs.FetchRequest{
-			Ref:    cli.Fetch.Ref,
-			OutDir: cli.Fetch.Out,
-			Force:  cli.Fetch.Force,
+			Ref:      cli.Fetch.Ref,
+			OutDir:   cli.Fetch.Out,
+			Force:    cli.Fetch.Force,
+			Format:   cli.Fetch.Format,
+			Password: pkcs12Password,
 		}); err != nil {
 			fmt.Fprintln(deps.stderr, err)
 			return 1
