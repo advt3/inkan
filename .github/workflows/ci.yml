@@ -34,8 +34,17 @@ jobs:
           version: 3.x
           repo-token: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Install govulncheck
+        run: go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
+
       - name: Check (gofmt, go vet)
         run: task check
 
       - name: Test
         run: task test
+
+      - name: Coverage gate (>= 60%)
+        run: task ci:coverage
+
+      - name: Run govulncheck
+        run: task ci:vuln
