@@ -13,3 +13,17 @@ if printf '%s' "$cmd" | grep -qE '(^|[;&|[:space:]])git([[:space:]]+-[^;&|]+)*[[
   echo "BLOCKED: Agents cannot run git commit, git push, or git reset --hard." >&2
   exit 2
 fi
+
+q="'"
+sdlctl="(^|[;&|[:space:]/(\`\"$q])sdlctl[\"$q]?([[:space:]][^;&|]*)?"
+end="([[:space:]=)\`\"$q]|$)"
+
+if printf '%s' "$cmd" | grep -qE "${sdlctl}[[:space:]]--restamp${end}"; then
+  echo "BLOCKED: Only the human re-stamps a plan (sdlctl validate --stage build --restamp)." >&2
+  exit 2
+fi
+
+if printf '%s' "$cmd" | grep -qE "${sdlctl}[[:space:]]init([[:space:]][^;&|]*)?[[:space:]](--force|-[a-zA-Z]*f[a-zA-Z]*)${end}"; then
+  echo "BLOCKED: Only the human runs sdlctl init --force." >&2
+  exit 2
+fi
