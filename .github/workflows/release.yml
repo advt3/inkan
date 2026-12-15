@@ -30,6 +30,7 @@ jobs:
             goarch: amd64
             runner: ubuntu-latest
             ext: ""
+            goamd64: v1
           - goos: darwin
             goarch: arm64
             runner: macos-latest
@@ -54,6 +55,8 @@ jobs:
 
       - name: Build certctl
         shell: bash
+        env:
+          GOAMD64: ${{ matrix.goamd64 }}
         run: |
           mkdir -p dist
           cd ctl
