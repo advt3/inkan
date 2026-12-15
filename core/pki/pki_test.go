@@ -83,8 +83,8 @@ func TestIssueLeafAndVerify(t *testing.T) {
 
 	srv, err := pki.IssueLeaf(chain, key, pass, pki.LeafRequest{
 		Purpose:    pki.PurposeServer,
-		CommonName: "api.kahua.local",
-		SANs:       []string{"api.kahua.local", "10.0.0.5"},
+		CommonName: "api.example.test",
+		SANs:       []string{"api.example.test", "10.0.0.5"},
 		Days:       30,
 		Now:        now,
 	})
@@ -124,7 +124,7 @@ func TestIssueLeafCodeSigning(t *testing.T) {
 
 	a, err := pki.IssueLeaf(chain, key, pass, pki.LeafRequest{
 		Purpose:    pki.PurposeCodeSigning,
-		CommonName: "kova-rauc-signing",
+		CommonName: "example-codesign",
 		Days:       30,
 		Now:        now,
 	})
@@ -153,7 +153,7 @@ func TestIssueLeafCodeSigning(t *testing.T) {
 
 	b, err := pki.IssueLeaf(chain, key, pass, pki.LeafRequest{
 		Purpose:    pki.PurposeCodeSigning,
-		CommonName: "kova-rauc-signing",
+		CommonName: "example-codesign",
 		Days:       30,
 		Now:        now,
 	})

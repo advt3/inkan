@@ -119,7 +119,7 @@ func buildCA(t *testing.T, eku []x509.ExtKeyUsage, interNotAfter time.Time, inte
 	}
 	rootTmpl := &x509.Certificate{
 		SerialNumber:          big.NewInt(100),
-		Subject:               pkix.Name{CommonName: "kahua-root-ca"},
+		Subject:               pkix.Name{CommonName: "example-root-ca"},
 		NotBefore:             now,
 		NotAfter:              now.Add(20 * 365 * 24 * time.Hour),
 		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
@@ -163,7 +163,7 @@ func buildCA(t *testing.T, eku []x509.ExtKeyUsage, interNotAfter time.Time, inte
 	}
 	interTmpl := &x509.Certificate{
 		SerialNumber:          big.NewInt(200),
-		Subject:               pkix.Name{CommonName: "kahua-inter-ca"},
+		Subject:               pkix.Name{CommonName: "example-inter-ca"},
 		NotBefore:             now,
 		NotAfter:              interNotAfter,
 		KeyUsage:              ku,
@@ -196,14 +196,14 @@ func buildCA(t *testing.T, eku []x509.ExtKeyUsage, interNotAfter time.Time, inte
 func TestClientIssueChainAndAudit(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	st := newMemStore()
-	st.issuers["op://infra/kahua-mqtt-ca"] = buildCA(t, []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}, now.Add(10*365*24*time.Hour), true, true)
+	st.issuers["op://infra/example-mqtt-ca"] = buildCA(t, []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}, now.Add(10*365*24*time.Hour), true, true)
 
 	outDir := t.TempDir()
 	csvPath := filepath.Join(outDir, "issued-certs.csv")
 	svc := certs.NewService(st, &audit.CSVSink{Path: csvPath}, func() time.Time { return now })
 
 	res, err := svc.IssueClient(context.Background(), certs.IssueClientRequest{
-		IssuerRef: "op://infra/kahua-mqtt-ca",
+		IssuerRef: "op://infra/example-mqtt-ca",
 		CN:        "device-001",
 		OutRef:    outDir,
 	})
@@ -256,14 +256,14 @@ func TestClientIssueChainAndAudit(t *testing.T) {
 func TestServerIssueFetchAndStatus(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	st := newMemStore()
-	st.issuers["op://infra/kahua-tls-ca"] = buildCA(t, []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, now.Add(5*365*24*time.Hour), true, true)
+	st.issuers["op://infra/example-tls-ca"] = buildCA(t, []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, now.Add(5*365*24*time.Hour), true, true)
 
 	svc := certs.NewService(st, nil, func() time.Time { return now })
-	leafRef := "op://infra/api.kahua.local"
+	leafRef := "op://infra/api.example.test"
 	res, err := svc.IssueServer(context.Background(), certs.IssueServerRequest{
-		IssuerRef: "op://infra/kahua-tls-ca",
-		CN:        "api.kahua.local",
-		SANs:      []string{"api.kahua.local", "10.10.1.2"},
+		IssuerRef: "op://infra/example-tls-ca",
+		CN:        "api.example.test",
+		SANs:      []string{"api.example.test", "10.10.1.2"},
 		OutRef:    leafRef,
 	})
 	if err != nil {
@@ -278,11 +278,11 @@ func TestServerIssueFetchAndStatus(t *testing.T) {
 		t.Fatalf("Fetch failed: %v", err)
 	}
 
-	keyInfo, err := os.Stat(filepath.Join(fetchDir, "api.kahua.local.key"))
+	keyInfo, err := os.Stat(filepath.Join(fetchDir, "api.example.test.key"))
 	if err != nil || keyInfo.Mode().Perm() != 0o600 {
 		t.Fatalf("expected 0600 key, got %v err=%v", keyInfo, err)
 	}
-	crtInfo, err := os.Stat(filepath.Join(fetchDir, "api.kahua.local.crt"))
+	crtInfo, err := os.Stat(filepath.Join(fetchDir, "api.example.test.crt"))
 	if err != nil || crtInfo.Mode().Perm() != 0o644 {
 		t.Fatalf("expected 0644 crt, got %v err=%v", crtInfo, err)
 	}
@@ -291,7 +291,7 @@ func TestServerIssueFetchAndStatus(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Status failed: %v", err)
 	}
-	if stRes.Subject != "api.kahua.local" || stRes.Serial != res.Serial || len(stRes.SANs) != 2 || stRes.DaysLeft < 824 {
+	if stRes.Subject != "api.example.test" || stRes.Serial != res.Serial || len(stRes.SANs) != 2 || stRes.DaysLeft < 824 {
 		t.Fatalf("unexpected status result: %+v", stRes)
 	}
 }
@@ -441,8 +441,8 @@ func TestIssueCodeSigningStoresLeaf(t *testing.T) {
 
 	res, err := svc.IssueCodeSigning(context.Background(), certs.IssueCodeSigningRequest{
 		IssuerRef: "op://infra/rauc",
-		CN:        "kova-rauc-signing",
-		OutRef:    "op://infra/kova-rauc-signing",
+		CN:        "example-codesign",
+		OutRef:    "op://infra/example-codesign",
 	})
 	if err != nil {
 		t.Fatalf("IssueCodeSigning failed: %v", err)
@@ -450,11 +450,11 @@ func TestIssueCodeSigningStoresLeaf(t *testing.T) {
 	if st.puts != 1 || len(st.leaves) != 1 {
 		t.Fatalf("expected one PutLeaf call and one stored leaf, got puts=%d leaves=%d", st.puts, len(st.leaves))
 	}
-	b := st.leaves["op://infra/kova-rauc-signing"]
+	b := st.leaves["op://infra/example-codesign"]
 	if b == nil {
 		t.Fatal("leaf not stored at out ref")
 	}
-	if b.Name != "kova-rauc-signing" || len(b.ChainPEM) == 0 || len(b.RootPEM) == 0 {
+	if b.Name != "example-codesign" || len(b.ChainPEM) == 0 || len(b.RootPEM) == 0 {
 		t.Fatalf("unexpected bundle: name=%q", b.Name)
 	}
 	if blk, _ := pem.Decode(b.KeyPEM); blk == nil || blk.Type == "ENCRYPTED PRIVATE KEY" {
