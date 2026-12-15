@@ -240,7 +240,7 @@ func TestCertctlCACommands(t *testing.T) {
 	}
 
 	// 1. ca init
-	code := run([]string{"ca", "init", "--cn", "kahua-root", "--out", "op://infra/root"}, deps)
+	code := run([]string{"ca", "init", "--cn", "example-root", "--out", "op://infra/root"}, deps)
 	if code != 0 {
 		t.Fatalf("ca init exit %d: %s", code, errBuf.String())
 	}
@@ -252,7 +252,7 @@ func TestCertctlCACommands(t *testing.T) {
 	code = run([]string{
 		"ca", "issue-intermediate",
 		"--issuer", "op://infra/root",
-		"--cn", "kahua-tls",
+		"--cn", "example-tls",
 		"--eku", "serverAuth",
 		"--eku", "clientAuth",
 		"--out", "op://infra/tls-v1",
@@ -327,7 +327,7 @@ func TestCertctlSecretGenerate(t *testing.T) {
 	// 1. Valid call creates item and prints ref= and fields= without any secret value.
 	code := run([]string{
 		"secret", "generate",
-		"--out", "op://v/kahua-update-server",
+		"--out", "op://v/example-update-server",
 		"--category", "login",
 		"--set", "username=hawkbitadmin",
 		"--field", "password=hex:16",
@@ -337,10 +337,10 @@ func TestCertctlSecretGenerate(t *testing.T) {
 		t.Fatalf("secret generate exit %d: %s", code, errBuf.String())
 	}
 	out := outBuf.String()
-	if !strings.Contains(out, "ref=op://v/kahua-update-server") || !strings.Contains(out, "fields=username,password,db_password") {
+	if !strings.Contains(out, "ref=op://v/example-update-server") || !strings.Contains(out, "fields=username,password,db_password") {
 		t.Fatalf("unexpected stdout: %q", out)
 	}
-	b := st.secrets["op://v/kahua-update-server"]
+	b := st.secrets["op://v/example-update-server"]
 	for _, f := range b.Fields {
 		if f.Concealed && strings.Contains(out, f.Value) {
 			t.Fatalf("stdout leaked generated secret value for %s", f.Name)
@@ -352,7 +352,7 @@ func TestCertctlSecretGenerate(t *testing.T) {
 	errBuf.Reset()
 	code = run([]string{
 		"secret", "generate",
-		"--out", "op://v/kahua-update-server",
+		"--out", "op://v/example-update-server",
 		"--field", "password=hex:16",
 		"--if-missing",
 	}, deps)
@@ -368,7 +368,7 @@ func TestCertctlSecretGenerate(t *testing.T) {
 	errBuf.Reset()
 	code = run([]string{
 		"secret", "generate",
-		"--out", "op://v/kahua-update-server",
+		"--out", "op://v/example-update-server",
 		"--field", "password=hex:16",
 	}, deps)
 	if code != 1 {
@@ -405,8 +405,8 @@ func TestCertctlCodesignIssue(t *testing.T) {
 	args := []string{
 		"codesign", "issue",
 		"--issuer", "op://infra/rauc",
-		"--cn", "kova-rauc-signing",
-		"--out", "op://v/kova-rauc-signing",
+		"--cn", "example-codesign",
+		"--out", "op://v/example-codesign",
 	}
 
 	if code := run(args, deps); code != 0 {
@@ -416,7 +416,7 @@ func TestCertctlCodesignIssue(t *testing.T) {
 	if !strings.HasPrefix(out, "serial=") || !strings.Contains(out, " not_after=") || strings.Count(out, "\n") != 1 {
 		t.Fatalf("unexpected stdout: %q", out)
 	}
-	bundle := st.leaves["op://v/kova-rauc-signing"]
+	bundle := st.leaves["op://v/example-codesign"]
 	if bundle == nil {
 		t.Fatal("leaf not stored")
 	}

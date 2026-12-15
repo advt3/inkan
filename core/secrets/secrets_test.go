@@ -59,7 +59,7 @@ func (f *fakeStore) PutSecret(_ context.Context, ref string, bundle store.Secret
 func TestGenerateCreatesItem(t *testing.T) {
 	ctx := context.Background()
 	req := secrets.Request{
-		OutRef:   "op://v/kahua-update-server",
+		OutRef:   "op://v/example-update-server",
 		Category: "login",
 		Literals: []secrets.LiteralSpec{{Name: "username", Value: "hawkbitadmin"}},
 		Fields: []secrets.FieldSpec{

@@ -16,7 +16,7 @@ import (
 func TestInitRootAndIssueIntermediatePKI(t *testing.T) {
 	now := time.Now().UTC()
 	root, err := pki.InitRootCA(pki.RootCARequest{
-		CommonName: "kahua-root-ca",
+		CommonName: "example-root-ca",
 		Days:       pki.DefaultRootDays,
 		Now:        now,
 	})
@@ -43,7 +43,7 @@ func TestInitRootAndIssueIntermediatePKI(t *testing.T) {
 		t.Fatalf("ParseEKUs failed: %v", err)
 	}
 	inter, err := pki.IssueIntermediateCA(root.ChainPEM, root.KeyPEM, root.Password, pki.IntermediateCARequest{
-		CommonName: "kahua-tls-ca",
+		CommonName: "example-tls-ca",
 		EKUs:       ekus,
 		Days:       pki.DefaultIntermediateDays,
 		Now:        now,

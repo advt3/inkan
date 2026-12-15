@@ -6,7 +6,7 @@
 
 ## Context
 
-ADR 0001 stated that "`v0.1` only issues leaf certificates from existing CAs" and "`inkan` never writes CA items", leaving Root and Intermediate CA creation to shell scripts in `kahua-ops`. Replacing those shell steps requires `inkan` itself to initialize Root CAs, issue and rotate `pathlen:0` Intermediate CAs directly in 1Password, and install the Root CA certificate into the OS trust store.
+ADR 0001 stated that "`v0.1` only issues leaf certificates from existing CAs" and "`inkan` never writes CA items", leaving Root and Intermediate CA creation to external shell scripts. Replacing those shell steps requires `inkan` itself to initialize Root CAs, issue and rotate `pathlen:0` Intermediate CAs directly in 1Password, and install the Root CA certificate into the OS trust store.
 
 ## Decision
 

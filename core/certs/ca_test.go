@@ -26,9 +26,9 @@ func TestInitRootAndIssueIntermediate(t *testing.T) {
 	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
 	svc := certs.NewService(st, nil, func() time.Time { return now })
 
-	rootRef := "op://infra/kahua-root-ca"
+	rootRef := "op://infra/example-root-ca"
 	rootRes, err := svc.InitRootCA(ctx, certs.InitRootCARequest{
-		CN:     "kahua-root-ca",
+		CN:     "example-root-ca",
 		OutRef: rootRef,
 	})
 	if err != nil {
@@ -58,10 +58,10 @@ func TestInitRootAndIssueIntermediate(t *testing.T) {
 	}
 	assertEncryptedPKCS8(t, rootBundle.KeyPEM, rootBundle.Password)
 
-	interRef := "op://infra/kahua-tls-ca"
+	interRef := "op://infra/example-tls-ca"
 	interRes, err := svc.IssueIntermediateCA(ctx, certs.IssueIntermediateCARequest{
 		IssuerRef: rootRef,
-		CN:        "kahua-tls-ca",
+		CN:        "example-tls-ca",
 		EKUs:      []string{"serverAuth", "clientAuth"},
 		OutRef:    interRef,
 	})
@@ -92,8 +92,8 @@ func TestInitRootAndIssueIntermediate(t *testing.T) {
 	// IssueServer and IssueClient must sign valid leaves from this intermediate.
 	if _, err := svc.IssueServer(ctx, certs.IssueServerRequest{
 		IssuerRef: interRef,
-		CN:        "api.kahua.local",
-		SANs:      []string{"api.kahua.local"},
+		CN:        "api.example.test",
+		SANs:      []string{"api.example.test"},
 		OutRef:    "op://infra/api-tls",
 		Days:      30,
 	}); err != nil {
@@ -116,13 +116,13 @@ func TestRotateIntermediateCA(t *testing.T) {
 	svc := certs.NewService(st, nil, func() time.Time { return now })
 
 	rootRef := "op://infra/root"
-	if _, err := svc.InitRootCA(ctx, certs.InitRootCARequest{CN: "kahua-root", OutRef: rootRef}); err != nil {
+	if _, err := svc.InitRootCA(ctx, certs.InitRootCARequest{CN: "example-root", OutRef: rootRef}); err != nil {
 		t.Fatal(err)
 	}
 	fromRef := "op://infra/mqtt-v1"
 	if _, err := svc.IssueIntermediateCA(ctx, certs.IssueIntermediateCARequest{
 		IssuerRef: rootRef,
-		CN:        "kahua-mqtt-ca",
+		CN:        "example-mqtt-ca",
 		EKUs:      []string{"clientAuth"},
 		OutRef:    fromRef,
 	}); err != nil {
@@ -158,8 +158,8 @@ func TestRotateIntermediateCA(t *testing.T) {
 	if err != nil || len(newChain) != 2 {
 		t.Fatalf("unexpected rotated chain: len=%d err=%v", len(newChain), err)
 	}
-	if newChain[0].Subject.CommonName != "kahua-mqtt-ca" {
-		t.Fatalf("expected CN kahua-mqtt-ca, got %s", newChain[0].Subject.CommonName)
+	if newChain[0].Subject.CommonName != "example-mqtt-ca" {
+		t.Fatalf("expected CN example-mqtt-ca, got %s", newChain[0].Subject.CommonName)
 	}
 	if len(newChain[0].ExtKeyUsage) != 1 || newChain[0].ExtKeyUsage[0] != x509.ExtKeyUsageClientAuth {
 		t.Fatalf("expected clientAuth EKU, got %v", newChain[0].ExtKeyUsage)
@@ -185,13 +185,13 @@ func TestInstallCATrustStore(t *testing.T) {
 	setupSvc := certs.NewService(mem, nil, func() time.Time { return now })
 
 	rootRef := "op://infra/root"
-	if _, err := setupSvc.InitRootCA(ctx, certs.InitRootCARequest{CN: "kahua-root", OutRef: rootRef}); err != nil {
+	if _, err := setupSvc.InitRootCA(ctx, certs.InitRootCARequest{CN: "example-root", OutRef: rootRef}); err != nil {
 		t.Fatal(err)
 	}
 	interRef := "op://infra/inter"
 	if _, err := setupSvc.IssueIntermediateCA(ctx, certs.IssueIntermediateCARequest{
 		IssuerRef: rootRef,
-		CN:        "kahua-inter",
+		CN:        "example-inter",
 		EKUs:      []string{"serverAuth"},
 		OutRef:    interRef,
 	}); err != nil {
@@ -240,7 +240,7 @@ func TestInstallCATrustStore(t *testing.T) {
 	var crtExistedDuringRun bool
 	err = svc.InstallCAForOS(ctx, "linux", interRef, func(_ context.Context, name string, _ ...string) error {
 		linuxCmd = name
-		_, statErr := os.Stat(filepath.Join(trustDir, "kahua-root.crt"))
+		_, statErr := os.Stat(filepath.Join(trustDir, "example-root.crt"))
 		crtExistedDuringRun = statErr == nil
 		return nil
 	}, trustDir)
@@ -250,7 +250,7 @@ func TestInstallCATrustStore(t *testing.T) {
 	if linuxCmd != "update-ca-certificates" || !crtExistedDuringRun {
 		t.Fatalf("unexpected linux execution: cmd=%s crtExisted=%v", linuxCmd, crtExistedDuringRun)
 	}
-	crtPath := filepath.Join(trustDir, "kahua-root.crt")
+	crtPath := filepath.Join(trustDir, "example-root.crt")
 	info, err := os.Stat(crtPath)
 	if err != nil {
 		t.Fatal(err)
@@ -271,13 +271,13 @@ func TestCAErrorsPreserveState(t *testing.T) {
 	svc := certs.NewService(st, nil, func() time.Time { return now })
 
 	rootRef := "op://infra/root"
-	if _, err := svc.InitRootCA(ctx, certs.InitRootCARequest{CN: "kahua-root", OutRef: rootRef}); err != nil {
+	if _, err := svc.InitRootCA(ctx, certs.InitRootCARequest{CN: "example-root", OutRef: rootRef}); err != nil {
 		t.Fatal(err)
 	}
 	interRef := "op://infra/inter"
 	if _, err := svc.IssueIntermediateCA(ctx, certs.IssueIntermediateCARequest{
 		IssuerRef: rootRef,
-		CN:        "kahua-inter",
+		CN:        "example-inter",
 		EKUs:      []string{"serverAuth"},
 		OutRef:    interRef,
 	}); err != nil {
@@ -377,7 +377,7 @@ func TestCAErrorsPreserveState(t *testing.T) {
 
 	// Linux trust file exists with different content: no overwrite and no command run.
 	trustDir := t.TempDir()
-	conflictPath := filepath.Join(trustDir, "kahua-root.crt")
+	conflictPath := filepath.Join(trustDir, "example-root.crt")
 	if err := os.WriteFile(conflictPath, []byte("other-cert"), 0o644); err != nil {
 		t.Fatal(err)
 	}
