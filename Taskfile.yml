@@ -8,12 +8,12 @@ tasks:
       - task --list
 
   test:
-    desc: Run all Go tests across workspace modules
+    desc: Run all Go tests
     cmds:
       - go test -v -count=1 ./core/... ./ctl/...
 
   check:
-    desc: Check formatting and run go vet across workspace modules
+    desc: Check formatting and run go vet
     cmds:
       - test -z "$(gofmt -l .)"
       - go vet ./core/... ./ctl/...
@@ -36,10 +36,9 @@ tasks:
         awk -v t="$total" -v min="{{.MIN_COVERAGE}}" 'BEGIN { exit (t + 0 < min + 0) }'
 
   ci:vuln:
-    desc: Run govulncheck across workspace modules
+    desc: Run govulncheck
     cmds:
-      - (cd core && govulncheck ./...)
-      - (cd ctl && govulncheck ./...)
+      - govulncheck ./...
 
   ci:all:
     desc: Run all CI checks locally

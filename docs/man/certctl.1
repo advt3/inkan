@@ -28,6 +28,23 @@ references:
 .TP
 .B OP_ACCOUNT
 1Password desktop app account identifier for interactive biometric approval.
+.PP
+The released Linux binary is static and supports only
+.BR OP_SERVICE_ACCOUNT_TOKEN .
+Build with CGO
+.RB ( "go install" )
+to use
+.B OP_ACCOUNT
+on Linux.
+.SH OPTIONS
+.TP
+.BR \-h ", " \-\-help
+Show help for
+.B certctl
+or any command.
+.TP
+.B \-\-version
+Print the version and exit.
 .SH COMMANDS
 .SS "CA Operations"
 .TP
