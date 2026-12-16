@@ -672,3 +672,64 @@ func TestCertctlPKCS12ValidationErrors(t *testing.T) {
 		t.Fatalf("expected no store access on validation errors, got storeCalls=%d puts=%d", storeCalls, st.puts)
 	}
 }
+
+func TestHelpAndVersionExitZeroWithoutStoreAccess(t *testing.T) {
+	tests := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"help", []string{"--help"}, "Usage: certctl"},
+		{"subcommand help", []string{"ca", "init", "--help"}, "Usage: certctl ca init"},
+		{"version", []string{"--version"}, buildVersion() + "\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var outBuf, errBuf bytes.Buffer
+			deps := runtimeDeps{
+				newStore: func(store.LookupEnv) store.Store {
+					t.Fatal("store must not be created")
+					return nil
+				},
+				lookup: func(string) (string, bool) { return "", false },
+				stdout: &outBuf,
+				stderr: &errBuf,
+			}
+			if code := run(tt.args, deps); code != 0 {
+				t.Fatalf("exit code = %d, want 0; stderr: %s", code, errBuf.String())
+			}
+			if !strings.Contains(outBuf.String(), tt.want) {
+				t.Errorf("stdout = %q, want it to contain %q", outBuf.String(), tt.want)
+			}
+			if errBuf.Len() != 0 {
+				t.Errorf("stderr = %q, want empty", errBuf.String())
+			}
+		})
+	}
+
+	t.Run("ldflags version override", func(t *testing.T) {
+		prev := version
+		version = "v1.2.3"
+		t.Cleanup(func() { version = prev })
+
+		var outBuf, errBuf bytes.Buffer
+		deps := runtimeDeps{
+			newStore: func(store.LookupEnv) store.Store {
+				t.Fatal("store must not be created")
+				return nil
+			},
+			lookup: func(string) (string, bool) { return "", false },
+			stdout: &outBuf,
+			stderr: &errBuf,
+		}
+		if code := run([]string{"--version"}, deps); code != 0 {
+			t.Fatalf("exit code = %d, want 0; stderr: %s", code, errBuf.String())
+		}
+		if outBuf.String() != "v1.2.3\n" {
+			t.Errorf("stdout = %q, want %q", outBuf.String(), "v1.2.3\n")
+		}
+		if errBuf.Len() != 0 {
+			t.Errorf("stderr = %q, want empty", errBuf.String())
+		}
+	})
+}

@@ -1,6 +1,7 @@
 package pki
 
 import (
+	"bytes"
 	"crypto"
 	"crypto/rand"
 	"crypto/x509"
@@ -9,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
-	"net"
 	"strings"
 	"time"
 
@@ -57,7 +57,7 @@ func IssueLeaf(issuerChainPEM, issuerKeyPEM, password []byte, req LeafRequest) (
 	if err != nil {
 		return nil, err
 	}
-	if req.CommonName == "" {
+	if strings.TrimSpace(req.CommonName) == "" {
 		return nil, errors.New("common name is required")
 	}
 	if req.Purpose == PurposeServer && len(req.SANs) == 0 {
@@ -66,8 +66,12 @@ func IssueLeaf(issuerChainPEM, issuerKeyPEM, password []byte, req LeafRequest) (
 	if req.Purpose != PurposeServer && len(req.SANs) > 0 {
 		return nil, fmt.Errorf("SANs are not allowed for %s certificate", req.Purpose)
 	}
-	if req.Days <= 0 {
-		return nil, fmt.Errorf("days must be positive, got %d", req.Days)
+	if err := checkDays(req.Days); err != nil {
+		return nil, err
+	}
+	dnsNames, ips, err := parseSANs(req.SANs)
+	if err != nil {
+		return nil, err
 	}
 
 	chain, err := ParseChainPEM(issuerChainPEM)
@@ -79,6 +83,9 @@ func IssueLeaf(issuerChainPEM, issuerKeyPEM, password []byte, req LeafRequest) (
 	}
 	issuer := chain[0]
 	root := chain[len(chain)-1]
+	if bytes.Equal(issuer.RawSubject, issuer.RawIssuer) {
+		return nil, errors.New("issuer must be an intermediate CA, not a self-signed certificate")
+	}
 
 	now := req.Now
 	if now.IsZero() {
@@ -120,15 +127,7 @@ func IssueLeaf(issuerChainPEM, issuerKeyPEM, password []byte, req LeafRequest) (
 		BasicConstraintsValid: true,
 		IsCA:                  false,
 	}
-	if req.Purpose == PurposeServer {
-		for _, san := range req.SANs {
-			if ip := net.ParseIP(san); ip != nil {
-				tmpl.IPAddresses = append(tmpl.IPAddresses, ip)
-			} else {
-				tmpl.DNSNames = append(tmpl.DNSNames, san)
-			}
-		}
-	}
+	tmpl.DNSNames, tmpl.IPAddresses = dnsNames, ips
 
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, issuer, pub, signer)
 	if err != nil {

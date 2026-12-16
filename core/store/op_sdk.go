@@ -43,7 +43,7 @@ func NewSDKClient(ctx context.Context, lookup LookupEnv) (OpClient, error) {
 	} else {
 		opt = onepassword.WithDesktopAppIntegration(account)
 	}
-	c, err := onepassword.NewClient(ctx, opt, onepassword.WithIntegrationInfo("inkan", "v0.1.0"))
+	c, err := onepassword.NewClient(ctx, opt, onepassword.WithIntegrationInfo("inkan", "v0.1.1"))
 	if err != nil {
 		return nil, fmt.Errorf("init 1Password client: %w", err)
 	}
@@ -55,12 +55,7 @@ func (s *sdkClient) ResolveVaultID(ctx context.Context, vault string) (string, e
 	if err != nil {
 		return "", fmt.Errorf("list vaults: %w", err)
 	}
-	for _, v := range vaults {
-		if v.ID == vault || v.Title == vault {
-			return v.ID, nil
-		}
-	}
-	return "", fmt.Errorf("vault %q not found", vault)
+	return matchVaultID(vaults, vault)
 }
 
 func (s *sdkClient) GetItem(ctx context.Context, vaultID, titleOrID string) (*onepassword.Item, error) {
@@ -68,16 +63,58 @@ func (s *sdkClient) GetItem(ctx context.Context, vaultID, titleOrID string) (*on
 	if err != nil {
 		return nil, fmt.Errorf("list items: %w", err)
 	}
-	for _, ov := range items {
-		if ov.ID == titleOrID || ov.Title == titleOrID {
-			it, err := s.c.Items().Get(ctx, vaultID, ov.ID)
-			if err != nil {
-				return nil, fmt.Errorf("get item %q: %w", titleOrID, err)
-			}
-			return &it, nil
+	itemID, err := matchItemID(items, titleOrID)
+	if err != nil || itemID == "" {
+		return nil, err
+	}
+	it, err := s.c.Items().Get(ctx, vaultID, itemID)
+	if err != nil {
+		return nil, fmt.Errorf("get item %q: %w", titleOrID, err)
+	}
+	return &it, nil
+}
+
+// matchVaultID returns the ID of the vault named by ID or by a unique title.
+func matchVaultID(vaults []onepassword.VaultOverview, ref string) (string, error) {
+	var byTitle []string
+	for _, v := range vaults {
+		if v.ID == ref {
+			return v.ID, nil
+		}
+		if v.Title == ref {
+			byTitle = append(byTitle, v.ID)
 		}
 	}
-	return nil, nil
+	switch len(byTitle) {
+	case 0:
+		return "", fmt.Errorf("vault %q not found", ref)
+	case 1:
+		return byTitle[0], nil
+	default:
+		return "", fmt.Errorf("%d vaults are titled %q; use the vault ID", len(byTitle), ref)
+	}
+}
+
+// matchItemID returns the ID of the item named by ID or by a unique title, or
+// "" if there is none.
+func matchItemID(items []onepassword.ItemOverview, ref string) (string, error) {
+	var byTitle []string
+	for _, it := range items {
+		if it.ID == ref {
+			return it.ID, nil
+		}
+		if it.Title == ref {
+			byTitle = append(byTitle, it.ID)
+		}
+	}
+	switch len(byTitle) {
+	case 0:
+		return "", nil
+	case 1:
+		return byTitle[0], nil
+	default:
+		return "", fmt.Errorf("%d items are titled %q; use the item ID", len(byTitle), ref)
+	}
 }
 
 func (s *sdkClient) ReadFile(ctx context.Context, vaultID, itemID string, attr onepassword.FileAttributes) ([]byte, error) {

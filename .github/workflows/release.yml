@@ -1,27 +1,31 @@
 name: Release
 
 on:
-  workflow_dispatch:
-    inputs:
-      tag:
-        description: 'Release tag (e.g. ctl/v0.1.0 or v0.1.0)'
-        required: true
-        type: string
-      prerelease:
-        description: 'Mark GitHub release as a pre-release'
-        required: false
-        type: boolean
-        default: true
+  release:
+    types: [published]
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
-  group: release-${{ inputs.tag }}
+  group: release-${{ github.event.release.tag_name }}
   cancel-in-progress: false
 
 jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require a vX.Y.Z tag
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
+            echo "inkan is released from vX.Y.Z tags, got: $TAG" >&2
+            exit 1
+          fi
+
   build:
+    needs: validate
     strategy:
       fail-fast: false
       matrix:
@@ -31,37 +35,41 @@ jobs:
             runner: ubuntu-latest
             ext: ""
             goamd64: v1
+            # Static, so it runs on Intel Atom devices. No 1Password desktop login (ADR 0004).
+            cgo: "0"
           - goos: darwin
             goarch: arm64
             runner: macos-latest
             ext: ""
+            # The 1Password desktop login needs CGO on macOS.
+            cgo: "1"
           - goos: windows
             goarch: amd64
             runner: windows-latest
             ext: ".exe"
+            cgo: "0"
 
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.tag }}
+          ref: refs/tags/${{ github.event.release.tag_name }}
 
       - uses: actions/setup-go@v7
         with:
-          go-version-file: go.work
-          cache-dependency-path: |
-            core/go.sum
-            ctl/go.sum
+          go-version-file: go.mod
 
       - name: Build certctl
         shell: bash
         env:
-          CGO_ENABLED: "0"
+          CGO_ENABLED: ${{ matrix.cgo }}
           GOAMD64: ${{ matrix.goamd64 }}
+          TAG: ${{ github.event.release.tag_name }}
+          OUT: dist/certctl-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}
         run: |
           mkdir -p dist
-          cd ctl
-          go build -trimpath -o "../dist/certctl-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}" ./cmd/certctl
+          go build -trimpath -ldflags "-X main.version=$TAG" -o "$OUT" ./ctl/cmd/certctl
+          test "$("$OUT" --version)" = "$TAG"
 
       - name: Upload binary
         uses: actions/upload-artifact@v4
@@ -73,15 +81,9 @@ jobs:
   release:
     needs: build
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ inputs.tag }}
-
-      - name: Resolve release tag
-        id: tag
-        run: echo "value=${{ inputs.tag }}" >> "$GITHUB_OUTPUT"
-
       - name: Download binaries
         uses: actions/download-artifact@v4
         with:
@@ -94,21 +96,9 @@ jobs:
           sha256sum certctl-* > checksums.txt
           cat checksums.txt
 
-      - name: Publish GitHub Release
+      - name: Upload release assets
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          TAG="${{ steps.tag.outputs.value }}"
-          PRERELEASE="${{ inputs.prerelease }}"
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" dist/* --clobber
-            if [ "$PRERELEASE" = "true" ]; then
-              gh release edit "$TAG" --prerelease
-            fi
-          else
-            ARGS=(--title "${TAG}" --generate-notes)
-            if [ "$PRERELEASE" = "true" ]; then
-              ARGS+=(--prerelease)
-            fi
-            gh release create "$TAG" dist/* "${ARGS[@]}"
-          fi
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: gh release upload "$TAG" dist/* --clobber
