@@ -13,6 +13,8 @@ concurrency:
 
 jobs:
   validate:
+    # Library releases (core/vX.Y.Z) have no binaries; skipping this job skips the rest.
+    if: ${{ !startsWith(github.event.release.tag_name, 'core/') }}
     runs-on: ubuntu-latest
     steps:
       - name: Require a ctl/vX.Y.Z tag
