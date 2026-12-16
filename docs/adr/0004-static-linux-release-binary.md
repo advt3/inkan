@@ -28,4 +28,4 @@ Linux users who want the desktop login build from source with `go install`, whic
 ## Consequences
 
 - Devices and CI use service account tokens; people at a Linux desktop build from source.
-- The release workflow only accepts `ctl/vX.Y.Z` tags and builds against the `core` version pinned in `ctl/go.mod`, so `core` is tagged first.
+- The release workflow only accepts `ctl/vX.Y.Z` tags and builds against the `core` version pinned in `ctl/go.mod`, so `core` is tagged first. `core` and `ctl` share one version number: `ctl/vX.Y.Z` must pin `core vX.Y.Z`, and the workflow fails otherwise.

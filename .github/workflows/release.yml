@@ -5,7 +5,7 @@ on:
     types: [published]
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: release-${{ github.event.release.tag_name }}
@@ -76,6 +76,11 @@ jobs:
         run: |
           mkdir -p dist
           cd ctl
+          core="$(go list -m -f '{{.Version}}' github.com/advt3/inkan/core)"
+          if [[ "$core" != "${TAG#ctl/}" ]]; then
+            echo "core and ctl share one version: ctl/go.mod pins core $core, tag is $TAG" >&2
+            exit 1
+          fi
           go build -trimpath -ldflags "-X main.version=${TAG#ctl/}" -o "$OUT" ./cmd/certctl
           test "$("$OUT" --version)" = "${TAG#ctl/}"
 
@@ -89,6 +94,8 @@ jobs:
   release:
     needs: build
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - name: Download binaries
         uses: actions/download-artifact@v4

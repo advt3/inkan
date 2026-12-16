@@ -46,6 +46,14 @@ or any command.
 .B \-\-version
 Print the version and exit.
 .SH COMMANDS
+Every
+.B \-\-days
+value must be between 1 and 36500, and
+.B \-\-cn
+must not be blank.
+A vault or item title in an
+.I op://
+reference must be unique; if several share it, use the ID.
 .SS "CA Operations"
 .TP
 .BI "certctl ca init \-\-cn " cn " \-\-out " op://vault/item \fR[\fP\-\-days\~\fIdays\fP\fR]\fP
@@ -118,6 +126,8 @@ Issue an EC P-256
 leaf certificate.
 .B \-\-san
 is repeatable (DNS names or IP addresses).
+Each value must be an IP address or a host name, optionally starting with
+.BR *. .
 .B \-\-out
 may be an
 .I op://vault/item
