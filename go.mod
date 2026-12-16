@@ -1,9 +1,10 @@
-module github.com/advt3/inkan/core
+module github.com/advt3/inkan
 
 go 1.26.12
 
 require (
 	github.com/1password/onepassword-sdk-go v0.5.0
+	github.com/alecthomas/kong v1.17.0
 	go.step.sm/crypto v0.94.0
 	software.sslmate.com/src/go-pkcs12 v0.8.0
 )

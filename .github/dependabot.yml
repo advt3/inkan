@@ -1,11 +1,7 @@
 version: 2
 updates:
   - package-ecosystem: "gomod"
-    directory: "/core"
-    schedule:
-      interval: "weekly"
-  - package-ecosystem: "gomod"
-    directory: "/ctl"
+    directory: "/"
     schedule:
       interval: "weekly"
   - package-ecosystem: "github-actions"

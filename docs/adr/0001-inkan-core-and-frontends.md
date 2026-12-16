@@ -2,6 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-12-08
+- **Amended by:** [ADR 0005](0005-single-module.md) (one module, one version)
 
 ## Context
 

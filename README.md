@@ -33,7 +33,7 @@ flowchart LR
 ## Install
 
 ```sh
-go install github.com/advt3/inkan/ctl/cmd/certctl@latest
+go install github.com/advt3/inkan/ctl/cmd/certctl@v0.1.1
 ```
 
 Or download a binary from [Releases](https://github.com/advt3/inkan/releases).

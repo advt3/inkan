@@ -25,7 +25,7 @@ flowchart TD
 | `core/audit` | One CSV row per issued client certificate | Protect the log |
 | `ctl/cmd/certctl` | Flags, validation, exit codes | PKI logic |
 
-`core` and `ctl` are separate Go modules, so importing the library does not pull in the CLI's dependencies.
+`core` and `ctl` are packages of one Go module, released together under one `vX.Y.Z` tag ([ADR 0005](adr/0005-single-module.md)).
 
 ## Issuing a certificate
 

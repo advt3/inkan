@@ -13,16 +13,14 @@ concurrency:
 
 jobs:
   validate:
-    # Library releases (core/vX.Y.Z) have no binaries; skipping this job skips the rest.
-    if: ${{ !startsWith(github.event.release.tag_name, 'core/') }}
     runs-on: ubuntu-latest
     steps:
-      - name: Require a ctl/vX.Y.Z tag
+      - name: Require a vX.Y.Z tag
         env:
           TAG: ${{ github.event.release.tag_name }}
         run: |
-          if [[ ! "$TAG" =~ ^ctl/v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
-            echo "certctl binaries are released from ctl/vX.Y.Z tags, got: $TAG" >&2
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
+            echo "inkan is released from vX.Y.Z tags, got: $TAG" >&2
             exit 1
           fi
 
@@ -59,30 +57,19 @@ jobs:
 
       - uses: actions/setup-go@v7
         with:
-          go-version-file: go.work
-          cache-dependency-path: |
-            core/go.sum
-            ctl/go.sum
+          go-version-file: go.mod
 
       - name: Build certctl
         shell: bash
         env:
-          # Build against the core version pinned in ctl/go.mod, as "go install" does.
-          GOWORK: "off"
           CGO_ENABLED: ${{ matrix.cgo }}
           GOAMD64: ${{ matrix.goamd64 }}
           TAG: ${{ github.event.release.tag_name }}
-          OUT: ../dist/certctl-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}
+          OUT: dist/certctl-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}
         run: |
           mkdir -p dist
-          cd ctl
-          core="$(go list -m -f '{{.Version}}' github.com/advt3/inkan/core)"
-          if [[ "$core" != "${TAG#ctl/}" ]]; then
-            echo "core and ctl share one version: ctl/go.mod pins core $core, tag is $TAG" >&2
-            exit 1
-          fi
-          go build -trimpath -ldflags "-X main.version=${TAG#ctl/}" -o "$OUT" ./cmd/certctl
-          test "$("$OUT" --version)" = "${TAG#ctl/}"
+          go build -trimpath -ldflags "-X main.version=$TAG" -o "$OUT" ./ctl/cmd/certctl
+          test "$("$OUT" --version)" = "$TAG"
 
       - name: Upload binary
         uses: actions/upload-artifact@v4

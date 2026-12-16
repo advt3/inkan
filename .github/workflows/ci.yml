@@ -24,10 +24,7 @@ jobs:
 
       - uses: actions/setup-go@v7
         with:
-          go-version-file: go.work
-          cache-dependency-path: |
-            core/go.sum
-            ctl/go.sum
+          go-version-file: go.mod
 
       - uses: arduino/setup-task@v3
         with:
