@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"runtime/debug"
 	"strings"
 	"time"
 
@@ -27,6 +28,8 @@ type runtimeDeps struct {
 }
 
 type cliRoot struct {
+	Version kong.VersionFlag `name:"version" help:"Print version and exit."`
+
 	CA struct {
 		Init               caInitCmd               `cmd:"" name:"init" help:"Create a self-signed Root CA in 1Password."`
 		IssueIntermediate  caIssueIntermediateCmd  `cmd:"" name:"issue-intermediate" help:"Issue an intermediate CA signed by a Root CA."`
@@ -273,13 +276,33 @@ func defaultDeps() runtimeDeps {
 	}
 }
 
+// version is set by the release workflow with -ldflags "-X main.version=...".
+var version string
+
+// buildVersion returns the release version, or the module version that
+// "go install" stamps into the binary.
+func buildVersion() string {
+	if version != "" {
+		return version
+	}
+	info, ok := debug.ReadBuildInfo()
+	if !ok || info.Main.Version == "" {
+		return "unknown"
+	}
+	return info.Main.Version
+}
+
 func run(args []string, deps runtimeDeps) int {
 	var cli cliRoot
+	// --help and --version call kong's exit hook; parsing then continues, so
+	// record the exit here and stop once Parse returns.
+	exited, exitCode := false, 0
 	parser, err := kong.New(
 		&cli,
 		kong.Name("certctl"),
 		kong.Writers(deps.stdout, deps.stderr),
-		kong.Exit(func(int) {}),
+		kong.Vars{"version": buildVersion()},
+		kong.Exit(func(code int) { exited, exitCode = true, code }),
 	)
 	if err != nil {
 		fmt.Fprintln(deps.stderr, err)
@@ -287,6 +310,9 @@ func run(args []string, deps runtimeDeps) int {
 	}
 
 	kctx, err := parser.Parse(args)
+	if exited {
+		return exitCode
+	}
 	if err != nil {
 		fmt.Fprintln(deps.stderr, err)
 		return 2
