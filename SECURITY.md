@@ -2,7 +2,7 @@
 
 ## Report a vulnerability
 
-Email [santiago.hurtado@advt3.com](mailto:santiago.hurtado@advt3.com). Please don't open a public issue. Include the version (`certctl --version`), the steps to reproduce, and what an attacker gains.
+[Report it privately on GitHub](https://github.com/advt3/inkan/security/advisories/new), or email [santiago.hurtado@advt3.com](mailto:santiago.hurtado@advt3.com). Please don't open a public issue. Include the version (`certctl --version`), the steps to reproduce, and what an attacker gains.
 
 Fixes go into the latest release. Older versions are not patched.
 
