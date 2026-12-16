@@ -126,8 +126,17 @@ func TestStoresRejectBadConfigAndCABundles(t *testing.T) {
 
 	// 3. Wrong issuer password fails decrypt without signing or writing.
 	caPEM, encKeyPEM := makeSelfSignedCA(t)
-	chainPEM := append(append([]byte{}, caPEM...), caPEM...)
-	if _, err := pki.IssueLeaf(chainPEM, encKeyPEM, []byte("wrong-password"), pki.LeafRequest{
+	root, err := pki.InitRootCA(pki.RootCARequest{CommonName: "root", Days: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	inter, err := pki.IssueIntermediateCA(root.ChainPEM, root.KeyPEM, root.Password, pki.IntermediateCARequest{
+		CommonName: "inter", EKUs: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}, Days: 5,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pki.IssueLeaf(inter.ChainPEM, inter.KeyPEM, []byte("wrong-password"), pki.LeafRequest{
 		Purpose:    pki.PurposeClient,
 		CommonName: "dev-1",
 		Days:       10,
@@ -158,11 +167,10 @@ func TestStoresRejectBadConfigAndCABundles(t *testing.T) {
 	}
 
 	// 5. --force is not supported for 1Password leaf items.
-	leafChain, err := pki.IssueLeaf(chainPEM, encKeyPEM, []byte("right-pass"), pki.LeafRequest{
+	leafChain, err := pki.IssueLeaf(inter.ChainPEM, inter.KeyPEM, inter.Password, pki.LeafRequest{
 		Purpose:    pki.PurposeClient,
 		CommonName: "dev-1",
 		Days:       1,
-		Now:        time.Now().UTC().Add(-time.Hour),
 	})
 	if err != nil {
 		t.Fatalf("IssueLeaf failed: %v", err)

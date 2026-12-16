@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"strings"
 	"time"
 
 	"go.step.sm/crypto/keyutil"
@@ -22,6 +23,8 @@ const (
 	DefaultRootDays = 7300
 	// DefaultIntermediateDays is the default validity period (5 years) for an Intermediate CA.
 	DefaultIntermediateDays = 1825
+	// MaxDays is the longest accepted validity period (100 years).
+	MaxDays = 36500
 )
 
 var ekuByName = map[string]x509.ExtKeyUsage{
@@ -99,11 +102,11 @@ func FormatEKUs(ekus []x509.ExtKeyUsage) ([]string, error) {
 
 // InitRootCA generates an EC P-256 self-signed Root CA and an encrypted PKCS#8 private key.
 func InitRootCA(req RootCARequest) (*IssuedCA, error) {
-	if req.CommonName == "" {
+	if strings.TrimSpace(req.CommonName) == "" {
 		return nil, errors.New("common name is required")
 	}
-	if req.Days <= 0 {
-		return nil, fmt.Errorf("days must be positive, got %d", req.Days)
+	if err := checkDays(req.Days); err != nil {
+		return nil, err
 	}
 	now := req.Now
 	if now.IsZero() {
@@ -158,11 +161,11 @@ func InitRootCA(req RootCARequest) (*IssuedCA, error) {
 // IssueIntermediateCA decrypts a Root CA key, validates that the issuer is a
 // single-cert self-signed Root CA, and signs a pathlen:0 EC P-256 Intermediate CA.
 func IssueIntermediateCA(issuerChainPEM, issuerKeyPEM, password []byte, req IntermediateCARequest) (*IssuedCA, error) {
-	if req.CommonName == "" {
+	if strings.TrimSpace(req.CommonName) == "" {
 		return nil, errors.New("common name is required")
 	}
-	if req.Days <= 0 {
-		return nil, fmt.Errorf("days must be positive, got %d", req.Days)
+	if err := checkDays(req.Days); err != nil {
+		return nil, err
 	}
 	if len(req.EKUs) == 0 {
 		return nil, errors.New("at least one EKU is required")
@@ -249,6 +252,17 @@ func IssueIntermediateCA(issuerChainPEM, issuerKeyPEM, password []byte, req Inte
 		KeyPEM:   keyPEM,
 		Password: pass,
 	}, nil
+}
+
+// checkDays bounds days so the time.Duration arithmetic cannot overflow.
+func checkDays(days int) error {
+	if days <= 0 {
+		return fmt.Errorf("days must be positive, got %d", days)
+	}
+	if days > MaxDays {
+		return fmt.Errorf("days must be at most %d, got %d", MaxDays, days)
+	}
+	return nil
 }
 
 func randomSerial() (*big.Int, error) {
