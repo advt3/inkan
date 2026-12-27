@@ -11,7 +11,6 @@ import (
 	"encoding/csv"
 	"encoding/pem"
 	"errors"
-	"fmt"
 	"math/big"
 	"os"
 	"path/filepath"
@@ -19,95 +18,46 @@ import (
 	"testing"
 	"time"
 
+	"github.com/1password/onepassword-sdk-go"
 	"github.com/advt3/inkan/core/audit"
 	"github.com/advt3/inkan/core/certs"
 	"github.com/advt3/inkan/core/pki"
 	"github.com/advt3/inkan/core/store"
+	"github.com/advt3/inkan/internal/opfake"
 	"go.step.sm/crypto/pemutil"
 	pkcs12 "software.sslmate.com/src/go-pkcs12"
 )
 
-type memStore struct {
-	issuers map[string]*store.IssuerBundle
-	leaves  map[string]*store.LeafBundle
-	fs      store.FSStore
-	failPut bool
-	puts    int
-}
-
-func newMemStore() *memStore {
-	return &memStore{
-		issuers: make(map[string]*store.IssuerBundle),
-		leaves:  make(map[string]*store.LeafBundle),
+func seedIssuer(t *testing.T, st *store.Router, ref string, b *store.IssuerBundle) {
+	t.Helper()
+	if err := st.PutIssuer(context.Background(), ref, *b); err != nil {
+		t.Fatal(err)
 	}
 }
 
-func (m *memStore) GetIssuer(_ context.Context, ref string) (*store.IssuerBundle, error) {
-	b, ok := m.issuers[ref]
-	if !ok {
-		return nil, os.ErrNotExist
+func getLeaf(t *testing.T, st *store.Router, ref string) *store.LeafBundle {
+	t.Helper()
+	b, err := st.GetLeaf(context.Background(), ref)
+	if err != nil {
+		t.Fatal(err)
 	}
-	return b, nil
+	return b
 }
 
-func (m *memStore) PutIssuer(_ context.Context, ref string, bundle store.IssuerBundle) error {
-	if m.failPut {
-		return errors.New("injected store failure")
+// createLeafItem stores a leaf item that PutLeaf would refuse to write.
+func createLeafItem(t *testing.T, fake *opfake.Client, vault, title string, chain, key []byte) {
+	t.Helper()
+	_, err := fake.CreateItem(context.Background(), onepassword.ItemCreateParams{
+		VaultID: vault,
+		Title:   title,
+		Files: []onepassword.FileCreateParams{
+			{Name: "chain.crt", Content: chain, FieldID: "chain"},
+			{Name: "key.pem", Content: key, FieldID: "key"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if !store.IsOpRef(ref) {
-		return fmt.Errorf("issuer ref %q must use op:// scheme", ref)
-	}
-	if _, exists := m.issuers[ref]; exists {
-		return store.ErrAlreadyExists
-	}
-	cp := bundle
-	m.issuers[ref] = &cp
-	return nil
-}
-
-func (m *memStore) GetCAChain(ctx context.Context, ref string) ([]byte, error) {
-	if store.IsOpRef(ref) {
-		b, ok := m.issuers[ref]
-		if !ok {
-			return nil, os.ErrNotExist
-		}
-		return b.ChainPEM, nil
-	}
-	return m.fs.GetCAChain(ctx, ref)
-}
-
-func (m *memStore) GetLeaf(ctx context.Context, ref string) (*store.LeafBundle, error) {
-	if store.IsOpRef(ref) {
-		b, ok := m.leaves[ref]
-		if !ok {
-			return nil, os.ErrNotExist
-		}
-		return b, nil
-	}
-	return m.fs.GetLeaf(ctx, ref)
-}
-
-func (m *memStore) PutLeaf(ctx context.Context, ref string, bundle store.LeafBundle, force bool) error {
-	m.puts++
-	if m.failPut {
-		return errors.New("injected store failure")
-	}
-	if store.IsOpRef(ref) {
-		if _, exists := m.leaves[ref]; exists && !force {
-			return store.ErrAlreadyExists
-		}
-		cp := bundle
-		m.leaves[ref] = &cp
-		return nil
-	}
-	return m.fs.PutLeaf(ctx, ref, bundle, force)
-}
-
-func (m *memStore) PutSecret(_ context.Context, ref string, _ store.SecretBundle) error {
-	if !store.IsOpRef(ref) {
-		return fmt.Errorf("secret ref %q must use op:// scheme", ref)
-	}
-	return nil
 }
 
 func buildCA(t *testing.T, eku []x509.ExtKeyUsage, interNotAfter time.Time, interIsCA bool, selfSignRoot bool) *store.IssuerBundle {
@@ -195,8 +145,9 @@ func buildCA(t *testing.T, eku []x509.ExtKeyUsage, interNotAfter time.Time, inte
 
 func TestClientIssueChainAndAudit(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
-	st := newMemStore()
-	st.issuers["op://infra/example-mqtt-ca"] = buildCA(t, []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}, now.Add(10*365*24*time.Hour), true, true)
+	fake := opfake.New()
+	st := fake.Router()
+	seedIssuer(t, st, "op://infra/example-mqtt-ca", buildCA(t, []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}, now.Add(10*365*24*time.Hour), true, true))
 
 	outDir := t.TempDir()
 	csvPath := filepath.Join(outDir, "issued-certs.csv")
@@ -255,8 +206,9 @@ func TestClientIssueChainAndAudit(t *testing.T) {
 
 func TestServerIssueFetchAndStatus(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
-	st := newMemStore()
-	st.issuers["op://infra/example-tls-ca"] = buildCA(t, []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, now.Add(5*365*24*time.Hour), true, true)
+	fake := opfake.New()
+	st := fake.Router()
+	seedIssuer(t, st, "op://infra/example-tls-ca", buildCA(t, []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, now.Add(5*365*24*time.Hour), true, true))
 
 	svc := certs.NewService(st, nil, func() time.Time { return now })
 	leafRef := "op://infra/api.example.test"
@@ -298,13 +250,14 @@ func TestServerIssueFetchAndStatus(t *testing.T) {
 
 func TestRejectsInvalidInputsAndPreservesState(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
-	st := newMemStore()
-	st.issuers["op://infra/tls"] = buildCA(t, []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth}, now.Add(5*365*24*time.Hour), true, true)
-	st.issuers["op://infra/expired"] = buildCA(t, []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}, now.Add(-time.Hour), true, true)
-	st.issuers["op://infra/non-ca"] = buildCA(t, []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}, now.Add(365*24*time.Hour), false, true)
-	st.issuers["op://infra/rauc"] = buildCA(t, []x509.ExtKeyUsage{x509.ExtKeyUsageCodeSigning}, now.Add(365*24*time.Hour), true, true)
-	st.issuers["op://infra/bad-root"] = buildCA(t, []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}, now.Add(365*24*time.Hour), true, false)
-	st.issuers["op://infra/other-root"] = buildCA(t, []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}, now.Add(365*24*time.Hour), true, true)
+	fake := opfake.New()
+	st := fake.Router()
+	seedIssuer(t, st, "op://infra/tls", buildCA(t, []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth}, now.Add(5*365*24*time.Hour), true, true))
+	seedIssuer(t, st, "op://infra/expired", buildCA(t, []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}, now.Add(-time.Hour), true, true))
+	seedIssuer(t, st, "op://infra/non-ca", buildCA(t, []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}, now.Add(365*24*time.Hour), false, true))
+	seedIssuer(t, st, "op://infra/rauc", buildCA(t, []x509.ExtKeyUsage{x509.ExtKeyUsageCodeSigning}, now.Add(365*24*time.Hour), true, true))
+	seedIssuer(t, st, "op://infra/bad-root", buildCA(t, []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}, now.Add(365*24*time.Hour), true, false))
+	seedIssuer(t, st, "op://infra/other-root", buildCA(t, []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}, now.Add(365*24*time.Hour), true, true))
 	plain := *buildCA(t, []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}, now.Add(365*24*time.Hour), true, true)
 	plainKey, err := pemutil.ParseKey(plain.KeyPEM, pemutil.WithPassword(plain.Password))
 	if err != nil {
@@ -315,7 +268,7 @@ func TestRejectsInvalidInputsAndPreservesState(t *testing.T) {
 		t.Fatal(err)
 	}
 	plain.KeyPEM = pem.EncodeToMemory(plainBlk)
-	st.issuers["op://infra/plain-key"] = &plain
+	seedIssuer(t, st, "op://infra/plain-key", &plain)
 
 	outDir := t.TempDir()
 	csvPath := filepath.Join(outDir, "issued-certs.csv")
@@ -391,9 +344,9 @@ func TestRejectsInvalidInputsAndPreservesState(t *testing.T) {
 			return err
 		}},
 		{"failing store", func() error {
-			st.failPut = true
-			defer func() { st.failPut = false }()
-			_, err := svc.IssueClient(context.Background(), certs.IssueClientRequest{IssuerRef: "op://infra/tls", CN: "d2", OutRef: outDir, Days: 10})
+			fake.CreateErr = errors.New("injected store failure")
+			defer func() { fake.CreateErr = nil }()
+			_, err := svc.IssueClient(context.Background(), certs.IssueClientRequest{IssuerRef: "op://infra/tls", CN: "d2", OutRef: "op://infra/d2", Days: 10})
 			return err
 		}},
 		{"missing fetch ref", func() error {
@@ -435,8 +388,9 @@ func TestRejectsInvalidInputsAndPreservesState(t *testing.T) {
 
 func TestIssueCodeSigningStoresLeaf(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
-	st := newMemStore()
-	st.issuers["op://infra/rauc"] = buildCA(t, []x509.ExtKeyUsage{x509.ExtKeyUsageCodeSigning}, now.Add(5*365*24*time.Hour), true, true)
+	fake := opfake.New()
+	st := fake.Router()
+	seedIssuer(t, st, "op://infra/rauc", buildCA(t, []x509.ExtKeyUsage{x509.ExtKeyUsageCodeSigning}, now.Add(5*365*24*time.Hour), true, true))
 	svc := certs.NewService(st, nil, func() time.Time { return now })
 
 	res, err := svc.IssueCodeSigning(context.Background(), certs.IssueCodeSigningRequest{
@@ -447,14 +401,11 @@ func TestIssueCodeSigningStoresLeaf(t *testing.T) {
 	if err != nil {
 		t.Fatalf("IssueCodeSigning failed: %v", err)
 	}
-	if st.puts != 1 || len(st.leaves) != 1 {
-		t.Fatalf("expected one PutLeaf call and one stored leaf, got puts=%d leaves=%d", st.puts, len(st.leaves))
+	if fake.Len() != 2 {
+		t.Fatalf("expected the issuer and one stored leaf, got %d items", fake.Len())
 	}
-	b := st.leaves["op://infra/example-codesign"]
-	if b == nil {
-		t.Fatal("leaf not stored at out ref")
-	}
-	if b.Name != "example-codesign" || len(b.ChainPEM) == 0 || len(b.RootPEM) == 0 {
+	b := getLeaf(t, st, "op://infra/example-codesign")
+	if b.Name != "example-codesign" || len(b.ChainPEM) == 0 {
 		t.Fatalf("unexpected bundle: name=%q", b.Name)
 	}
 	if blk, _ := pem.Decode(b.KeyPEM); blk == nil || blk.Type == "ENCRYPTED PRIVATE KEY" {
@@ -475,11 +426,11 @@ func TestIssueCodeSigningStoresLeaf(t *testing.T) {
 
 func TestIssueCodeSigningRejectsInvalidAndPreservesState(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
-	st := newMemStore()
-	st.issuers["op://infra/rauc"] = buildCA(t, []x509.ExtKeyUsage{x509.ExtKeyUsageCodeSigning}, now.Add(5*365*24*time.Hour), true, true)
-	st.issuers["op://infra/tls"] = buildCA(t, []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, now.Add(5*365*24*time.Hour), true, true)
-	existing := &store.LeafBundle{Name: "old", ChainPEM: []byte("old-chain"), KeyPEM: []byte("old-key"), RootPEM: []byte("old-root")}
-	st.leaves["op://infra/existing"] = existing
+	fake := opfake.New()
+	st := fake.Router()
+	seedIssuer(t, st, "op://infra/rauc", buildCA(t, []x509.ExtKeyUsage{x509.ExtKeyUsageCodeSigning}, now.Add(5*365*24*time.Hour), true, true))
+	seedIssuer(t, st, "op://infra/tls", buildCA(t, []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, now.Add(5*365*24*time.Hour), true, true))
+	createLeafItem(t, fake, "infra", "existing", []byte("old-chain"), []byte("old-key"))
 	svc := certs.NewService(st, nil, func() time.Time { return now })
 
 	cases := []struct {
@@ -507,19 +458,49 @@ func TestIssueCodeSigningRejectsInvalidAndPreservesState(t *testing.T) {
 			t.Fatalf("%s: expected %v, got %v", tc.name, tc.want, err)
 		}
 	}
-	if len(st.leaves) != 1 || st.leaves["op://infra/existing"] == nil {
-		t.Fatalf("store gained or lost items: %d", len(st.leaves))
+	if fake.Len() != 3 {
+		t.Fatalf("store gained or lost items: %d", fake.Len())
 	}
-	got := st.leaves["op://infra/existing"]
-	if string(got.ChainPEM) != "old-chain" || string(got.KeyPEM) != "old-key" || string(got.RootPEM) != "old-root" {
+	got := getLeaf(t, st, "op://infra/existing")
+	if string(got.ChainPEM) != "old-chain" || string(got.KeyPEM) != "old-key" {
 		t.Fatal("existing item was modified")
+	}
+}
+
+func TestFetchNamesFilesAfterItemTitle(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	st := opfake.New().Router()
+	seedIssuer(t, st, "op://infra/tls", buildCA(t, []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, now.Add(5*365*24*time.Hour), true, true))
+	svc := certs.NewService(st, nil, func() time.Time { return now })
+	if _, err := svc.IssueServer(context.Background(), certs.IssueServerRequest{
+		IssuerRef: "op://infra/tls",
+		CN:        "api.example.com",
+		SANs:      []string{"api.example.com"},
+		OutRef:    "op://apps/api-tls",
+	}); err != nil {
+		t.Fatalf("IssueServer: %v", err)
+	}
+	outDir := t.TempDir()
+
+	err := svc.Fetch(context.Background(), certs.FetchRequest{Ref: "op://apps/api-tls", OutDir: outDir})
+
+	if err != nil {
+		t.Fatalf("Fetch: %v", err)
+	}
+	entries, err := os.ReadDir(outDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 2 || entries[0].Name() != "api-tls.crt" || entries[1].Name() != "api-tls.key" {
+		t.Fatalf("expected only api-tls.crt and api-tls.key, got %v", entries)
 	}
 }
 
 func TestServicePKCS12Export(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
-	st := newMemStore()
-	st.issuers["op://infra/tls"] = buildCA(t, []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, now.Add(5*365*24*time.Hour), true, true)
+	fake := opfake.New()
+	st := fake.Router()
+	seedIssuer(t, st, "op://infra/tls", buildCA(t, []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, now.Add(5*365*24*time.Hour), true, true))
 	svc := certs.NewService(st, nil, func() time.Time { return now })
 
 	if _, err := svc.IssueServer(context.Background(), certs.IssueServerRequest{
@@ -530,7 +511,7 @@ func TestServicePKCS12Export(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("IssueServer: %v", err)
 	}
-	leafBundle := st.leaves["op://apps/api-tls"]
+	leafBundle := getLeaf(t, st, "op://apps/api-tls")
 
 	const password = "p12-test-password"
 
@@ -544,7 +525,7 @@ func TestServicePKCS12Export(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("Fetch(pkcs12): %v", err)
 	}
-	p12Path := filepath.Join(fetchDir, "api.example.com.p12")
+	p12Path := filepath.Join(fetchDir, "api-tls.p12")
 	info, err := os.Stat(p12Path)
 	if err != nil {
 		t.Fatalf("stat %s: %v", p12Path, err)
@@ -556,7 +537,7 @@ func TestServicePKCS12Export(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(entries) != 1 || entries[0].Name() != "api.example.com.p12" {
+	if len(entries) != 1 || entries[0].Name() != "api-tls.p12" {
 		t.Fatalf("unexpected files in fetch dir: %v", entries)
 	}
 	p12Bytes, err := os.ReadFile(p12Path)
@@ -645,10 +626,11 @@ func TestServicePKCS12Export(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	st.leaves["op://apps/bad-pem"] = &store.LeafBundle{Name: "bad-pem", ChainPEM: []byte("not pem"), KeyPEM: leafBundle.KeyPEM}
-	st.leaves["op://apps/mismatch"] = &store.LeafBundle{Name: "mismatch", ChainPEM: leafBundle.ChainPEM, KeyPEM: pem.EncodeToMemory(otherBlock)}
-	st.issuers["op://infra/bad-ca"] = &store.IssuerBundle{ChainPEM: []byte("not pem")}
-	st.issuers["op://infra/leaf-only"] = &store.IssuerBundle{ChainPEM: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: wantChain[0].Raw})}
+	createLeafItem(t, fake, "apps", "bad-pem", []byte("not pem"), leafBundle.KeyPEM)
+	createLeafItem(t, fake, "apps", "mismatch", leafBundle.ChainPEM, pem.EncodeToMemory(otherBlock))
+	seedIssuer(t, st, "op://infra/bad-ca", &store.IssuerBundle{ChainPEM: []byte("not pem"), KeyPEM: []byte("k"), Password: []byte("p")})
+	leafOnly := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: wantChain[0].Raw})
+	seedIssuer(t, st, "op://infra/leaf-only", &store.IssuerBundle{ChainPEM: leafOnly, KeyPEM: []byte("k"), Password: []byte("p")})
 
 	emptyDir := t.TempDir()
 	badFetchReqs := []certs.FetchRequest{

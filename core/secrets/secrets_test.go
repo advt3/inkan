@@ -4,57 +4,13 @@ import (
 	"context"
 	"encoding/hex"
 	"errors"
-	"fmt"
 	"testing"
 
+	"github.com/1password/onepassword-sdk-go"
 	"github.com/advt3/inkan/core/secrets"
 	"github.com/advt3/inkan/core/store"
+	"github.com/advt3/inkan/internal/opfake"
 )
-
-type fakeStore struct {
-	items map[string]store.SecretBundle
-	calls int
-}
-
-func newFakeStore() *fakeStore {
-	return &fakeStore{items: make(map[string]store.SecretBundle)}
-}
-
-func (f *fakeStore) GetIssuer(context.Context, string) (*store.IssuerBundle, error) {
-	return nil, errors.New("unexpected GetIssuer call")
-}
-
-func (f *fakeStore) PutIssuer(context.Context, string, store.IssuerBundle) error {
-	return errors.New("unexpected PutIssuer call")
-}
-
-func (f *fakeStore) GetCAChain(context.Context, string) ([]byte, error) {
-	return nil, errors.New("unexpected GetCAChain call")
-}
-
-func (f *fakeStore) GetLeaf(context.Context, string) (*store.LeafBundle, error) {
-	return nil, errors.New("unexpected GetLeaf call")
-}
-
-func (f *fakeStore) PutLeaf(context.Context, string, store.LeafBundle, bool) error {
-	return errors.New("unexpected PutLeaf call")
-}
-
-func (f *fakeStore) PutSecret(_ context.Context, ref string, bundle store.SecretBundle) error {
-	f.calls++
-	if !store.IsOpRef(ref) {
-		return fmt.Errorf("secret ref %q must use op:// scheme", ref)
-	}
-	if _, exists := f.items[ref]; exists {
-		return fmt.Errorf("%w: %s", store.ErrAlreadyExists, ref)
-	}
-	cp := store.SecretBundle{
-		Category: bundle.Category,
-		Fields:   append([]store.SecretField(nil), bundle.Fields...),
-	}
-	f.items[ref] = cp
-	return nil
-}
 
 func TestGenerateCreatesItem(t *testing.T) {
 	ctx := context.Background()
@@ -68,8 +24,8 @@ func TestGenerateCreatesItem(t *testing.T) {
 		},
 	}
 
-	s1 := newFakeStore()
-	res1, err := secrets.Generate(ctx, s1, req)
+	s1 := opfake.New()
+	res1, err := secrets.Generate(ctx, s1.Router(), req)
 	if err != nil {
 		t.Fatalf("Generate failed: %v", err)
 	}
@@ -80,31 +36,32 @@ func TestGenerateCreatesItem(t *testing.T) {
 		t.Fatalf("unexpected field names order: %v", res1.Names)
 	}
 
-	b1, ok := s1.items[req.OutRef]
-	if !ok || b1.Category != "login" || len(b1.Fields) != 3 {
-		t.Fatalf("unexpected stored bundle: %+v", b1)
+	const concealed = onepassword.ItemFieldTypeConcealed
+	b1 := s1.Item("v", "example-update-server")
+	if b1 == nil || b1.Category != onepassword.ItemCategoryLogin || len(b1.Fields) != 3 {
+		t.Fatalf("unexpected stored item: %+v", b1)
 	}
-	if b1.Fields[0].Name != "username" || b1.Fields[0].Value != "hawkbitadmin" || b1.Fields[0].Concealed {
+	if b1.Fields[0].ID != "username" || b1.Fields[0].Value != "hawkbitadmin" || b1.Fields[0].FieldType == concealed {
 		t.Fatalf("unexpected username field: %+v", b1.Fields[0])
 	}
-	if b1.Fields[1].Name != "password" || !b1.Fields[1].Concealed || len(b1.Fields[1].Value) != 32 {
+	if b1.Fields[1].ID != "password" || b1.Fields[1].FieldType != concealed || len(b1.Fields[1].Value) != 32 {
 		t.Fatalf("unexpected password field: %+v", b1.Fields[1])
 	}
 	if _, err := hex.DecodeString(b1.Fields[1].Value); err != nil {
 		t.Fatalf("password is not valid hex: %v", err)
 	}
-	if b1.Fields[2].Name != "db_password" || !b1.Fields[2].Concealed || len(b1.Fields[2].Value) != 48 {
+	if b1.Fields[2].ID != "db_password" || b1.Fields[2].FieldType != concealed || len(b1.Fields[2].Value) != 48 {
 		t.Fatalf("unexpected db_password field: %+v", b1.Fields[2])
 	}
 	if _, err := hex.DecodeString(b1.Fields[2].Value); err != nil {
 		t.Fatalf("db_password is not valid hex: %v", err)
 	}
 
-	s2 := newFakeStore()
-	if _, err := secrets.Generate(ctx, s2, req); err != nil {
+	s2 := opfake.New()
+	if _, err := secrets.Generate(ctx, s2.Router(), req); err != nil {
 		t.Fatalf("second Generate failed: %v", err)
 	}
-	b2 := s2.items[req.OutRef]
+	b2 := s2.Item("v", "example-update-server")
 	if b1.Fields[1].Value == b2.Fields[1].Value || b1.Fields[2].Value == b2.Fields[2].Value {
 		t.Fatal("expected distinct random values across runs")
 	}
@@ -112,12 +69,15 @@ func TestGenerateCreatesItem(t *testing.T) {
 
 func TestGenerateIfMissingSkipsExisting(t *testing.T) {
 	ctx := context.Background()
-	st := newFakeStore()
+	fake := opfake.New()
+	st := fake.Router()
 	existing := store.SecretBundle{
 		Category: "secure-note",
 		Fields:   []store.SecretField{{Name: "password", Value: "original", Concealed: true}},
 	}
-	st.items["op://v/existing"] = existing
+	if err := st.PutSecret(ctx, "op://v/existing", existing); err != nil {
+		t.Fatal(err)
+	}
 
 	req := secrets.Request{
 		OutRef:   "op://v/existing",
@@ -128,7 +88,7 @@ func TestGenerateIfMissingSkipsExisting(t *testing.T) {
 	if _, err := secrets.Generate(ctx, st, req); !errors.Is(err, store.ErrAlreadyExists) {
 		t.Fatalf("expected ErrAlreadyExists without IfMissing, got %v", err)
 	}
-	if st.items["op://v/existing"].Fields[0].Value != "original" {
+	if fake.Item("v", "existing").Fields[0].Value != "original" {
 		t.Fatal("existing item was modified")
 	}
 
@@ -140,7 +100,7 @@ func TestGenerateIfMissingSkipsExisting(t *testing.T) {
 	if res.Created {
 		t.Fatal("expected Created=false when item already exists")
 	}
-	if st.items["op://v/existing"].Fields[0].Value != "original" {
+	if fake.Item("v", "existing").Fields[0].Value != "original" {
 		t.Fatal("existing item was modified with IfMissing")
 	}
 }
@@ -269,12 +229,12 @@ func TestGenerateRejectsInvalidInput(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			st := newFakeStore()
-			if _, err := secrets.Generate(ctx, st, tc.req); err == nil {
+			fake := opfake.New()
+			if _, err := secrets.Generate(ctx, fake.Router(), tc.req); err == nil {
 				t.Fatalf("expected error for %s", tc.name)
 			}
-			if st.calls != 0 {
-				t.Fatalf("expected zero store calls on validation error, got %d", st.calls)
+			if fake.Calls != 0 {
+				t.Fatalf("expected zero store calls on validation error, got %d", fake.Calls)
 			}
 		})
 	}

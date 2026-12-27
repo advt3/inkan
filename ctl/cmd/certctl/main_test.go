@@ -9,7 +9,6 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
-	"fmt"
 	"math/big"
 	"os"
 	"path/filepath"
@@ -17,91 +16,35 @@ import (
 	"testing"
 	"time"
 
+	"github.com/1password/onepassword-sdk-go"
 	"github.com/advt3/inkan/core/store"
+	"github.com/advt3/inkan/internal/opfake"
 	"go.step.sm/crypto/pemutil"
 )
 
-type fakeStore struct {
-	issuers map[string]*store.IssuerBundle
-	secrets map[string]store.SecretBundle
-	leaves  map[string]*store.LeafBundle
-	puts    int
-	fs      store.FSStore
+func seedIssuer(t *testing.T, fake *opfake.Client, ref string, b *store.IssuerBundle) {
+	t.Helper()
+	if err := fake.Router().PutIssuer(context.Background(), ref, *b); err != nil {
+		t.Fatal(err)
+	}
 }
 
-func (f *fakeStore) GetIssuer(_ context.Context, ref string) (*store.IssuerBundle, error) {
-	b, ok := f.issuers[ref]
-	if !ok {
-		return nil, os.ErrNotExist
+func issuerPassword(t *testing.T, fake *opfake.Client, ref string) string {
+	t.Helper()
+	b, err := fake.Router().GetIssuer(context.Background(), ref)
+	if err != nil {
+		t.Fatal(err)
 	}
-	return b, nil
+	return string(b.Password)
 }
 
-func (f *fakeStore) PutIssuer(_ context.Context, ref string, bundle store.IssuerBundle) error {
-	if !store.IsOpRef(ref) {
-		return fmt.Errorf("issuer ref %q must use op:// scheme", ref)
+func getLeaf(t *testing.T, fake *opfake.Client, ref string) *store.LeafBundle {
+	t.Helper()
+	b, err := fake.Router().GetLeaf(context.Background(), ref)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if _, exists := f.issuers[ref]; exists {
-		return store.ErrAlreadyExists
-	}
-	cp := bundle
-	f.issuers[ref] = &cp
-	return nil
-}
-
-func (f *fakeStore) GetCAChain(ctx context.Context, ref string) ([]byte, error) {
-	if store.IsOpRef(ref) {
-		b, ok := f.issuers[ref]
-		if !ok {
-			return nil, os.ErrNotExist
-		}
-		return b.ChainPEM, nil
-	}
-	return f.fs.GetCAChain(ctx, ref)
-}
-
-func (f *fakeStore) GetLeaf(ctx context.Context, ref string) (*store.LeafBundle, error) {
-	if store.IsOpRef(ref) {
-		b, ok := f.leaves[ref]
-		if !ok {
-			return nil, os.ErrNotExist
-		}
-		return b, nil
-	}
-	return f.fs.GetLeaf(ctx, ref)
-}
-
-func (f *fakeStore) PutLeaf(ctx context.Context, ref string, bundle store.LeafBundle, force bool) error {
-	f.puts++
-	if store.IsOpRef(ref) {
-		if _, exists := f.leaves[ref]; exists && !force {
-			return store.ErrAlreadyExists
-		}
-		if f.leaves == nil {
-			f.leaves = make(map[string]*store.LeafBundle)
-		}
-		cp := bundle
-		f.leaves[ref] = &cp
-		return nil
-	}
-	return f.fs.PutLeaf(ctx, ref, bundle, force)
-}
-
-func (f *fakeStore) PutSecret(_ context.Context, ref string, bundle store.SecretBundle) error {
-	if !store.IsOpRef(ref) {
-		return fmt.Errorf("secret ref %q must use op:// scheme", ref)
-	}
-	if f.secrets == nil {
-		f.secrets = make(map[string]store.SecretBundle)
-	}
-	if _, exists := f.secrets[ref]; exists {
-		return fmt.Errorf("%w: %s", store.ErrAlreadyExists, ref)
-	}
-	f.secrets[ref] = store.SecretBundle{
-		Category: bundle.Category,
-		Fields:   append([]store.SecretField(nil), bundle.Fields...),
-	}
-	return nil
+	return b
 }
 
 func makeFakeIssuer(t *testing.T) *store.IssuerBundle {
@@ -163,14 +106,11 @@ func makeFakeIssuerEKU(t *testing.T, eku x509.ExtKeyUsage) *store.IssuerBundle {
 }
 
 func TestCertctlIssueAndExitCodes(t *testing.T) {
-	st := &fakeStore{
-		issuers: map[string]*store.IssuerBundle{
-			"op://infra/mqtt": makeFakeIssuer(t),
-		},
-	}
+	fake := opfake.New()
+	seedIssuer(t, fake, "op://infra/mqtt", makeFakeIssuer(t))
 	var outBuf, errBuf bytes.Buffer
 	deps := runtimeDeps{
-		newStore: func(store.LookupEnv) store.Store { return st },
+		newStore: func(store.LookupEnv) store.Store { return fake.Router() },
 		lookup:   func(string) (string, bool) { return "", false },
 		stdout:   &outBuf,
 		stderr:   &errBuf,
@@ -223,13 +163,11 @@ func TestCertctlIssueAndExitCodes(t *testing.T) {
 }
 
 func TestCertctlCACommands(t *testing.T) {
-	st := &fakeStore{
-		issuers: make(map[string]*store.IssuerBundle),
-	}
+	fake := opfake.New()
 	var outBuf, errBuf bytes.Buffer
 	var ranCmd string
 	deps := runtimeDeps{
-		newStore: func(store.LookupEnv) store.Store { return st },
+		newStore: func(store.LookupEnv) store.Store { return fake.Router() },
 		lookup:   func(string) (string, bool) { return "", false },
 		runner: func(_ context.Context, name string, _ ...string) error {
 			ranCmd = name
@@ -244,7 +182,7 @@ func TestCertctlCACommands(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("ca init exit %d: %s", code, errBuf.String())
 	}
-	assertCAOutput(t, outBuf.String(), "op://infra/root", string(st.issuers["op://infra/root"].Password))
+	assertCAOutput(t, outBuf.String(), "op://infra/root", issuerPassword(t, fake, "op://infra/root"))
 
 	// 2. ca issue-intermediate
 	outBuf.Reset()
@@ -260,7 +198,7 @@ func TestCertctlCACommands(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("ca issue-intermediate exit %d: %s", code, errBuf.String())
 	}
-	assertCAOutput(t, outBuf.String(), "op://infra/tls-v1", string(st.issuers["op://infra/tls-v1"].Password))
+	assertCAOutput(t, outBuf.String(), "op://infra/tls-v1", issuerPassword(t, fake, "op://infra/tls-v1"))
 
 	// 3. ca rotate-intermediate
 	outBuf.Reset()
@@ -274,7 +212,7 @@ func TestCertctlCACommands(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("ca rotate-intermediate exit %d: %s", code, errBuf.String())
 	}
-	assertCAOutput(t, outBuf.String(), "op://infra/tls-v2", string(st.issuers["op://infra/tls-v2"].Password))
+	assertCAOutput(t, outBuf.String(), "op://infra/tls-v2", issuerPassword(t, fake, "op://infra/tls-v2"))
 
 	// 4. ca install
 	outBuf.Reset()
@@ -312,13 +250,10 @@ func assertCAOutput(t *testing.T, out, ref, password string) {
 }
 
 func TestCertctlSecretGenerate(t *testing.T) {
-	st := &fakeStore{
-		issuers: make(map[string]*store.IssuerBundle),
-		secrets: make(map[string]store.SecretBundle),
-	}
+	fake := opfake.New()
 	var outBuf, errBuf bytes.Buffer
 	deps := runtimeDeps{
-		newStore: func(store.LookupEnv) store.Store { return st },
+		newStore: func(store.LookupEnv) store.Store { return fake.Router() },
 		lookup:   func(string) (string, bool) { return "", false },
 		stdout:   &outBuf,
 		stderr:   &errBuf,
@@ -340,10 +275,9 @@ func TestCertctlSecretGenerate(t *testing.T) {
 	if !strings.Contains(out, "ref=op://v/example-update-server") || !strings.Contains(out, "fields=username,password,db_password") {
 		t.Fatalf("unexpected stdout: %q", out)
 	}
-	b := st.secrets["op://v/example-update-server"]
-	for _, f := range b.Fields {
-		if f.Concealed && strings.Contains(out, f.Value) {
-			t.Fatalf("stdout leaked generated secret value for %s", f.Name)
+	for _, f := range fake.Item("v", "example-update-server").Fields {
+		if f.FieldType == onepassword.ItemFieldTypeConcealed && strings.Contains(out, f.Value) {
+			t.Fatalf("stdout leaked generated secret value for %s", f.ID)
 		}
 	}
 
@@ -389,15 +323,12 @@ func TestCertctlSecretGenerate(t *testing.T) {
 }
 
 func TestCertctlCodesignIssue(t *testing.T) {
-	st := &fakeStore{
-		issuers: map[string]*store.IssuerBundle{
-			"op://infra/rauc": makeFakeIssuerEKU(t, x509.ExtKeyUsageCodeSigning),
-		},
-	}
+	fake := opfake.New()
+	seedIssuer(t, fake, "op://infra/rauc", makeFakeIssuerEKU(t, x509.ExtKeyUsageCodeSigning))
 	var outBuf, errBuf bytes.Buffer
 	storeCalls := 0
 	deps := runtimeDeps{
-		newStore: func(store.LookupEnv) store.Store { storeCalls++; return st },
+		newStore: func(store.LookupEnv) store.Store { storeCalls++; return fake.Router() },
 		lookup:   func(string) (string, bool) { return "", false },
 		stdout:   &outBuf,
 		stderr:   &errBuf,
@@ -416,10 +347,7 @@ func TestCertctlCodesignIssue(t *testing.T) {
 	if !strings.HasPrefix(out, "serial=") || !strings.Contains(out, " not_after=") || strings.Count(out, "\n") != 1 {
 		t.Fatalf("unexpected stdout: %q", out)
 	}
-	bundle := st.leaves["op://v/example-codesign"]
-	if bundle == nil {
-		t.Fatal("leaf not stored")
-	}
+	bundle := getLeaf(t, fake, "op://v/example-codesign")
 	if strings.Contains(out+errBuf.String(), "PRIVATE KEY") || strings.Contains(out, string(bundle.KeyPEM)) {
 		t.Fatal("key material leaked to output")
 	}
@@ -432,7 +360,7 @@ func TestCertctlCodesignIssue(t *testing.T) {
 	}
 
 	// Usage errors exit 2 before any store call.
-	storeCalls, st.puts = 0, 0
+	storeCalls, fake.Calls = 0, 0
 	bad := [][]string{
 		append(append([]string{}, args...), "--days", "0"),
 		{"codesign", "issue", "--issuer", "op://infra/rauc", "--out", "op://v/x"},
@@ -446,20 +374,75 @@ func TestCertctlCodesignIssue(t *testing.T) {
 			t.Fatalf("%v: expected exit 2, got %d", a, code)
 		}
 	}
-	if storeCalls != 0 || st.puts != 0 {
-		t.Fatalf("store used on usage error: newStore=%d puts=%d", storeCalls, st.puts)
+	if storeCalls != 0 || fake.Calls != 0 {
+		t.Fatalf("store used on usage error: newStore=%d calls=%d", storeCalls, fake.Calls)
+	}
+}
+
+func TestCertctlIssueForceIntoOpRefused(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		eku  x509.ExtKeyUsage
+		args []string
+	}{
+		{"server", x509.ExtKeyUsageServerAuth, []string{"server", "issue", "--san", "api.example.com"}},
+		{"client", x509.ExtKeyUsageClientAuth, []string{"client", "issue"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := opfake.New()
+			seedIssuer(t, fake, "op://infra/ca", makeFakeIssuerEKU(t, tc.eku))
+			var errBuf bytes.Buffer
+			deps := runtimeDeps{
+				newStore: func(store.LookupEnv) store.Store { return fake.Router() },
+				stdout:   &bytes.Buffer{},
+				stderr:   &errBuf,
+			}
+			args := append(tc.args, "--issuer", "op://infra/ca", "--cn", "api.example.com", "--out", "op://apps/api-tls", "--force")
+
+			code := run(args, deps)
+
+			if code != 1 || !strings.Contains(errBuf.String(), "--force") {
+				t.Fatalf("expected exit 1 naming --force, got %d (stderr=%s)", code, errBuf.String())
+			}
+			if fake.Len() != 1 {
+				t.Fatalf("expected only the issuer item, got %d items", fake.Len())
+			}
+		})
+	}
+}
+
+func TestCertctlIssueNeverChangesExistingItem(t *testing.T) {
+	fake := opfake.New()
+	seedIssuer(t, fake, "op://infra/tls", makeFakeIssuerEKU(t, x509.ExtKeyUsageServerAuth))
+	deps := runtimeDeps{
+		newStore: func(store.LookupEnv) store.Store { return fake.Router() },
+		stdout:   &bytes.Buffer{},
+		stderr:   &bytes.Buffer{},
+	}
+	args := []string{"server", "issue", "--issuer", "op://infra/tls", "--cn", "api.example.com", "--san", "api.example.com", "--out", "op://apps/api-tls"}
+	if code := run(args, deps); code != 0 {
+		t.Fatalf("server issue exit %d", code)
+	}
+	before := getLeaf(t, fake, "op://apps/api-tls")
+
+	plain := run(args, deps)
+	forced := run(append(args, "--force"), deps)
+
+	if plain != 1 || forced != 1 {
+		t.Fatalf("expected exit 1 twice, got %d and %d", plain, forced)
+	}
+	after := getLeaf(t, fake, "op://apps/api-tls")
+	if fake.Len() != 2 || !bytes.Equal(before.ChainPEM, after.ChainPEM) || !bytes.Equal(before.KeyPEM, after.KeyPEM) {
+		t.Fatalf("existing item changed or duplicated: %d items", fake.Len())
 	}
 }
 
 func TestCertctlFetchPKCS12(t *testing.T) {
-	st := &fakeStore{
-		issuers: map[string]*store.IssuerBundle{
-			"op://infra/tls": makeFakeIssuerEKU(t, x509.ExtKeyUsageServerAuth),
-		},
-	}
+	fake := opfake.New()
+	seedIssuer(t, fake, "op://infra/tls", makeFakeIssuerEKU(t, x509.ExtKeyUsageServerAuth))
 	var outBuf, errBuf bytes.Buffer
 	deps := runtimeDeps{
-		newStore: func(store.LookupEnv) store.Store { return st },
+		newStore: func(store.LookupEnv) store.Store { return fake.Router() },
 		lookup: func(k string) (string, bool) {
 			if k == "P12_PASS" {
 				return "super-secret-p12", true
@@ -496,7 +479,7 @@ func TestCertctlFetchPKCS12(t *testing.T) {
 		t.Fatal("password leaked to output")
 	}
 
-	p12Path := filepath.Join(outDir, "api.example.com.p12")
+	p12Path := filepath.Join(outDir, "api-tls.p12")
 	info, err := os.Stat(p12Path)
 	if err != nil {
 		t.Fatalf("stat %s: %v", p12Path, err)
@@ -508,8 +491,8 @@ func TestCertctlFetchPKCS12(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(entries) != 1 || entries[0].Name() != "api.example.com.p12" {
-		t.Fatalf("expected only api.example.com.p12 in %s, got %v", outDir, entries)
+	if len(entries) != 1 || entries[0].Name() != "api-tls.p12" {
+		t.Fatalf("expected only api-tls.p12 in %s, got %v", outDir, entries)
 	}
 	data, err := os.ReadFile(p12Path)
 	if err != nil || len(data) == 0 || data[0] != 0x30 {
@@ -550,14 +533,11 @@ func TestCertctlFetchPKCS12(t *testing.T) {
 
 func TestCertctlCATruststore(t *testing.T) {
 	issuer := makeFakeIssuerEKU(t, x509.ExtKeyUsageServerAuth)
-	st := &fakeStore{
-		issuers: map[string]*store.IssuerBundle{
-			"op://infra/tls": issuer,
-		},
-	}
+	fake := opfake.New()
+	seedIssuer(t, fake, "op://infra/tls", issuer)
 	var outBuf, errBuf bytes.Buffer
 	deps := runtimeDeps{
-		newStore: func(store.LookupEnv) store.Store { return st },
+		newStore: func(store.LookupEnv) store.Store { return fake.Router() },
 		lookup: func(k string) (string, bool) {
 			if k == "TS_PASS" {
 				return "truststore-secret", true
@@ -623,11 +603,11 @@ func TestCertctlCATruststore(t *testing.T) {
 }
 
 func TestCertctlPKCS12ValidationErrors(t *testing.T) {
-	st := &fakeStore{}
+	fake := opfake.New()
 	storeCalls := 0
 	var outBuf, errBuf bytes.Buffer
 	deps := runtimeDeps{
-		newStore: func(store.LookupEnv) store.Store { storeCalls++; return st },
+		newStore: func(store.LookupEnv) store.Store { storeCalls++; return fake.Router() },
 		lookup: func(k string) (string, bool) {
 			if k == "EMPTY_VAR" {
 				return "", true
@@ -668,8 +648,8 @@ func TestCertctlPKCS12ValidationErrors(t *testing.T) {
 			t.Fatalf("%s: expected exit 2, got %d (stderr=%s)", tc.name, code, errBuf.String())
 		}
 	}
-	if storeCalls != 0 || st.puts != 0 {
-		t.Fatalf("expected no store access on validation errors, got storeCalls=%d puts=%d", storeCalls, st.puts)
+	if storeCalls != 0 || fake.Calls != 0 {
+		t.Fatalf("expected no store access on validation errors, got storeCalls=%d calls=%d", storeCalls, fake.Calls)
 	}
 }
 

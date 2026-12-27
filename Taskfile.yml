@@ -16,7 +16,7 @@ tasks:
     desc: Check formatting and run go vet
     cmds:
       - test -z "$(gofmt -l .)"
-      - go vet ./core/... ./ctl/...
+      - go vet ./core/... ./ctl/... ./internal/...
 
   install:
     desc: Install certctl binary

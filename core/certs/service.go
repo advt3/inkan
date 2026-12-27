@@ -71,6 +71,7 @@ type IssueResult struct {
 }
 
 // FetchRequest configures fetching a leaf bundle from 1Password to a directory.
+// The written files are named after the 1Password item title, not the leaf CN.
 type FetchRequest struct {
 	Ref      string
 	OutDir   string
@@ -226,13 +227,6 @@ func (s *Service) Fetch(ctx context.Context, req FetchRequest) error {
 	bundle, err := s.store.GetLeaf(ctx, req.Ref)
 	if err != nil {
 		return fmt.Errorf("fetch leaf: %w", err)
-	}
-	if bundle.Name == "" {
-		chain, err := pki.ParseChainPEM(bundle.ChainPEM)
-		if err != nil {
-			return fmt.Errorf("parse fetched leaf: %w", err)
-		}
-		bundle.Name = chain[0].Subject.CommonName
 	}
 	if req.Format != "pkcs12" {
 		return s.store.PutLeaf(ctx, req.OutDir, *bundle, req.Force)
