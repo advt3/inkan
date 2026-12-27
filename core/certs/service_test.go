@@ -48,11 +48,12 @@ func getLeaf(t *testing.T, st *store.Router, ref string) *store.LeafBundle {
 func createLeafItem(t *testing.T, fake *opfake.Client, vault, title string, chain, key []byte) {
 	t.Helper()
 	_, err := fake.CreateItem(context.Background(), onepassword.ItemCreateParams{
-		VaultID: vault,
-		Title:   title,
+		VaultID:  vault,
+		Title:    title,
+		Sections: []onepassword.ItemSection{{ID: "certificate"}},
 		Files: []onepassword.FileCreateParams{
-			{Name: "chain.crt", Content: chain, FieldID: "chain"},
-			{Name: "key.pem", Content: key, FieldID: "key"},
+			{Name: "chain.crt", Content: chain, SectionID: "certificate", FieldID: "chain"},
+			{Name: "key.pem", Content: key, SectionID: "certificate", FieldID: "key"},
 		},
 	})
 	if err != nil {
