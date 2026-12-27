@@ -3,6 +3,7 @@
 - **Status:** Accepted
 - **Date:** 2026-12-08
 - **Amends:** [ADR 0001](0001-inkan-core-and-frontends.md)
+- **Amended by:** [ADR 0003](0003-inkan-generates-secrets.md) (generates secrets)
 
 ## Context
 

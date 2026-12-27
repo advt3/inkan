@@ -12,6 +12,7 @@ flowchart TD
     certs --> audit["core/audit<br/>CSV log"]
     certs --> store["core/store<br/>Store interface"]
     secrets --> store
+    store -->|"CA check"| pki
     store -->|"op://vault/item"| op["1Password SDK"]
     store -->|"anything else"| fs["Local files"]
 ```
@@ -20,7 +21,7 @@ flowchart TD
 | --- | --- | --- |
 | `core/pki` | Key generation, signing, chain verification, PKCS#12 | Read or write storage |
 | `core/store` | Routing by ref, 1Password item layout, file modes | Sign anything |
-| `core/certs` | Load issuer, sign, store, audit | Parse flags |
+| `core/certs` | Load issuer, sign, store, audit, write PKCS#12 files, install the root CA | Parse flags |
 | `core/secrets` | Random secret fields | Print values |
 | `core/audit` | One CSV row per issued client certificate | Protect the log |
 | `ctl/cmd/certctl` | Flags, validation, exit codes | PKI logic |

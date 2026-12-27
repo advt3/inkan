@@ -1,7 +1,7 @@
 # inkan
 
-[![CI](https://github.com/advt3/inkan/actions/workflows/ci.yml/badge.svg)](https://github.com/advt3/inkan/actions/workflows/ci.yml)
-[![Go Reference](https://pkg.go.dev/badge/github.com/advt3/inkan/core.svg)](https://pkg.go.dev/github.com/advt3/inkan/core)
+[![CI](https://github.com/advt3/inkan/actions/workflows/ci.yml/badge.svg?event=pull_request)](https://github.com/advt3/inkan/actions/workflows/ci.yml)
+[![Go Reference](https://pkg.go.dev/badge/github.com/advt3/inkan.svg)](https://pkg.go.dev/github.com/advt3/inkan)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
 Run a private certificate authority from 1Password, without writing a CA key to disk.
@@ -33,7 +33,7 @@ flowchart LR
 ## Install
 
 ```sh
-go install github.com/advt3/inkan/ctl/cmd/certctl@v0.1.1
+go install github.com/advt3/inkan/ctl/cmd/certctl@latest
 ```
 
 Or download a binary from [Releases](https://github.com/advt3/inkan/releases).
@@ -95,7 +95,7 @@ More detail: [architecture](docs/architecture.md) and [decision records](docs/ad
 
 ## Development
 
-Needs Go and [Task](https://taskfile.dev/).
+Needs Go and [Task](https://taskfile.dev/). `task ci:all` also needs [govulncheck](https://pkg.go.dev/golang.org/x/vuln/cmd/govulncheck).
 
 ```sh
 task check       # gofmt and go vet

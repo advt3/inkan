@@ -2,7 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-12-08
-- **Amended by:** [ADR 0005](0005-single-module.md) (one module, one version)
+- **Amended by:** [ADR 0002](0002-inkan-creates-ca-items.md) (creates CA items), [ADR 0003](0003-inkan-generates-secrets.md) (generates secrets), [ADR 0004](0004-static-linux-release-binary.md) (static Linux binary), [ADR 0005](0005-single-module.md) (one module, one version)
 
 ## Context
 
