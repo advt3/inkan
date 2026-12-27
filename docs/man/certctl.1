@@ -1,6 +1,6 @@
-.TH CERTCTL 1 "2026-12-08" "inkan" "User Commands"
+.TH CERTCTL 1 "2026-12-27" "inkan" "User Commands"
 .SH NAME
-certctl \- manage 1Password-backed EC P-256 CAs and TLS certificates
+certctl \- manage 1Password-backed EC P-256 CAs, certificates and secrets
 .SH SYNOPSIS
 .B certctl
 .I command
@@ -10,9 +10,10 @@ certctl \- manage 1Password-backed EC P-256 CAs and TLS certificates
 is the CLI frontend for
 .BR inkan .
 It creates Root and Intermediate Certificate Authorities in 1Password, installs
-Root CA certificates into the OS trust store, issues EC P-256 server and client
-leaf certificates, fetches leaf bundles to local directories, and inspects
-certificate status.
+Root CA certificates into the OS trust store, exports PKCS12 truststores, issues
+EC P-256 server, client and code-signing leaf certificates, fetches leaf bundles
+as PEM or PKCS12 to local directories, inspects certificate status, and
+generates random secrets into 1Password items.
 .PP
 All CA private keys are encrypted PKCS#8 PEMs stored only in 1Password
 .RI ( op://vault/item )
@@ -175,10 +176,22 @@ leaf certificate. Default
 .B \-\-days
 is
 .BR 1825 .
+.B \-\-out
+may be an
+.I op://vault/item
+or a local directory (writes
+.IR <cn>.crt ,
+.IR <cn>.key ,
+and
+.IR root.crt ).
+.B \-\-force
+overwrites local files only.
 When
 .B \-\-audit\-csv
 is given, appends an issuance row to
 .IR path .
+If that write fails, the certificate is already stored and the error names its
+serial.
 .TP
 .BI "certctl fetch \-\-ref " op://vault/item " \-\-out " dir \fR[\fP\-\-force\fR] [\fP\-\-format\~pem|pkcs12\fR] [\fP\-\-password\-env\~\fIvar\fP\fR|\fP\-\-password\-stdin\fR]\fP
 Fetch a leaf bundle from 1Password and write
@@ -219,6 +232,11 @@ with randomly generated concealed hex fields and optional non-secret text fields
 is repeatable and accepts
 .I name=hex:N
 where
+.I name
+starts with a lowercase letter and holds only lowercase letters, digits and
+underscores (the same rule applies to
+.B \-\-set
+names) and
 .I N
 is 16\(en128 random bytes.
 .B \-\-set
@@ -239,6 +257,12 @@ Success.
 .TP
 .B 1
 Runtime error (store, PKI, trust store, or expired/not-yet-valid certificate).
+A
+.B \-\-days
+value above 36500 also exits 1, as does a blank
+.B \-\-cn
+except with
+.BR "codesign issue" .
 .TP
 .B 2
 Invalid command-line flags or usage.
@@ -309,7 +333,7 @@ Generate application secrets into a new 1Password Login item:
 certctl secret generate \\
   \-\-out op://infra/example\-update\-server \\
   \-\-category login \\
-  \-\-set username=hawkbitadmin \\
+  \-\-set username=admin \\
   \-\-field password=hex:16 \\
   \-\-field db_password=hex:24 \\
   \-\-if\-missing
