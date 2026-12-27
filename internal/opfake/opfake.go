@@ -69,11 +69,20 @@ func (c *Client) ReadFile(_ context.Context, _, itemID string, attr onepassword.
 	return data, nil
 }
 
-// CreateItem stores a new item. Like 1Password, it does not reject a title
-// that is already used.
+// CreateItem stores a new item. Like 1Password, it rejects a file outside a
+// declared section and accepts a title that is already used.
 func (c *Client) CreateItem(_ context.Context, params onepassword.ItemCreateParams) (onepassword.Item, error) {
 	if c.CreateErr != nil {
 		return onepassword.Item{}, c.CreateErr
+	}
+	sections := make(map[string]bool)
+	for _, s := range params.Sections {
+		sections[s.ID] = true
+	}
+	for _, f := range params.Files {
+		if !sections[f.SectionID] {
+			return onepassword.Item{}, fmt.Errorf("file %q is not in a declared section", f.Name)
+		}
 	}
 	it := &onepassword.Item{
 		ID:       fmt.Sprintf("item-%d", len(c.items)+1),
