@@ -159,11 +159,11 @@ is
 Use
 .B certctl fetch
 to write
-.I <cn>.crt
+.I <title>.crt
 and
-.I <cn>.key
+.I <title>.key
 (or
-.I <cn>.p12
+.I <title>.p12
 with
 .BR "\-\-format pkcs12" )
 to a local directory.
@@ -182,17 +182,22 @@ is given, appends an issuance row to
 .TP
 .BI "certctl fetch \-\-ref " op://vault/item " \-\-out " dir \fR[\fP\-\-force\fR] [\fP\-\-format\~pem|pkcs12\fR] [\fP\-\-password\-env\~\fIvar\fP\fR|\fP\-\-password\-stdin\fR]\fP
 Fetch a leaf bundle from 1Password and write
-.I <name>.crt
+.I <title>.crt
 and
-.I <name>.key
+.I <title>.key
 to
 .IR dir
 (default
 .BR "\-\-format pem" ).
+.I <title>
+is the title of the 1Password item, which may differ from the certificate's
+Common Name.
+.B \-\-force
+overwrites local files.
 With
 .BR "\-\-format pkcs12" ,
 writes only
-.I <name>.p12
+.I <title>.p12
 (mode 0600, PBES2/AES-256-CBC) using the password from
 .B \-\-password\-env
 or

@@ -6,7 +6,7 @@ Rules and entry points for coding agents working in this repository.
 
 - **Install:** `task install` (`go install ./ctl/cmd/certctl`)
 - **Test:** `task test` (`go test ./core/... ./ctl/...`)
-- **Lint / typecheck:** `task check` (`gofmt -l .` must be empty, `go vet ./core/... ./ctl/...`)
+- **Lint / typecheck:** `task check` (`gofmt -l .` must be empty, `go vet ./core/... ./ctl/... ./internal/...`)
 - **Everything CI runs:** `task ci:all` (needs `govulncheck`)
 
 ## Rules

@@ -17,12 +17,13 @@ import (
 	"github.com/advt3/inkan/core/certs"
 	"github.com/advt3/inkan/core/pki"
 	"github.com/advt3/inkan/core/store"
+	"github.com/advt3/inkan/internal/opfake"
 	"go.step.sm/crypto/pemutil"
 )
 
 func TestInitRootAndIssueIntermediate(t *testing.T) {
 	ctx := context.Background()
-	st := newMemStore()
+	st := opfake.New().Router()
 	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
 	svc := certs.NewService(st, nil, func() time.Time { return now })
 
@@ -111,7 +112,7 @@ func TestInitRootAndIssueIntermediate(t *testing.T) {
 
 func TestRotateIntermediateCA(t *testing.T) {
 	ctx := context.Background()
-	st := newMemStore()
+	st := opfake.New().Router()
 	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
 	svc := certs.NewService(st, nil, func() time.Time { return now })
 
@@ -129,7 +130,7 @@ func TestRotateIntermediateCA(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	origFrom := *st.issuers[fromRef]
+	origFrom := getIssuer(t, st, fromRef)
 	outRef := "op://infra/mqtt-v2"
 	res, err := svc.RotateIntermediateCA(ctx, certs.RotateIntermediateCARequest{
 		IssuerRef: rootRef,
@@ -144,13 +145,14 @@ func TestRotateIntermediateCA(t *testing.T) {
 	}
 
 	// --from item must remain unchanged.
-	if !bytes.Equal(st.issuers[fromRef].ChainPEM, origFrom.ChainPEM) ||
-		!bytes.Equal(st.issuers[fromRef].KeyPEM, origFrom.KeyPEM) ||
-		!bytes.Equal(st.issuers[fromRef].Password, origFrom.Password) {
+	gotFrom := getIssuer(t, st, fromRef)
+	if !bytes.Equal(gotFrom.ChainPEM, origFrom.ChainPEM) ||
+		!bytes.Equal(gotFrom.KeyPEM, origFrom.KeyPEM) ||
+		!bytes.Equal(gotFrom.Password, origFrom.Password) {
 		t.Fatal("--from item was modified during rotation")
 	}
 
-	newBundle := st.issuers[outRef]
+	newBundle := getIssuer(t, st, outRef)
 	if bytes.Equal(newBundle.KeyPEM, origFrom.KeyPEM) {
 		t.Fatal("rotated intermediate reused old key")
 	}
@@ -164,14 +166,23 @@ func TestRotateIntermediateCA(t *testing.T) {
 	if len(newChain[0].ExtKeyUsage) != 1 || newChain[0].ExtKeyUsage[0] != x509.ExtKeyUsageClientAuth {
 		t.Fatalf("expected clientAuth EKU, got %v", newChain[0].ExtKeyUsage)
 	}
-	rootChain, _ := pki.ParseChainPEM(st.issuers[rootRef].ChainPEM)
+	rootChain, _ := pki.ParseChainPEM(getIssuer(t, st, rootRef).ChainPEM)
 	if err := newChain[0].CheckSignatureFrom(rootChain[0]); err != nil {
 		t.Fatalf("rotated intermediate not signed by root: %v", err)
 	}
 }
 
+func getIssuer(t *testing.T, st *store.Router, ref string) *store.IssuerBundle {
+	t.Helper()
+	b, err := st.GetIssuer(context.Background(), ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
 type chainOnlyStore struct {
-	memStore
+	*store.Router
 }
 
 func (c *chainOnlyStore) GetIssuer(context.Context, string) (*store.IssuerBundle, error) {
@@ -180,7 +191,8 @@ func (c *chainOnlyStore) GetIssuer(context.Context, string) (*store.IssuerBundle
 
 func TestInstallCATrustStore(t *testing.T) {
 	ctx := context.Background()
-	mem := newMemStore()
+	fake := opfake.New()
+	mem := fake.Router()
 	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
 	setupSvc := certs.NewService(mem, nil, func() time.Time { return now })
 
@@ -198,11 +210,10 @@ func TestInstallCATrustStore(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Strip key and password and wrap in chainOnlyStore to prove InstallCA only reads the chain.
-	mem.issuers[interRef].KeyPEM = nil
-	mem.issuers[interRef].Password = nil
-	svc := certs.NewService(&chainOnlyStore{memStore: *mem}, nil, func() time.Time { return now })
-
-	rootPEM := mem.issuers[rootRef].ChainPEM
+	rootPEM := getIssuer(t, mem, rootRef).ChainPEM
+	inter := fake.Item("infra", "inter")
+	inter.Files, inter.Fields = inter.Files[:1], nil // PutIssuer writes the chain file first
+	svc := certs.NewService(&chainOnlyStore{mem}, nil, func() time.Time { return now })
 
 	// Darwin: invokes security add-trusted-cert with temp file, then removes temp file.
 	var darwinCmd string
@@ -266,7 +277,8 @@ func TestInstallCATrustStore(t *testing.T) {
 
 func TestCAErrorsPreserveState(t *testing.T) {
 	ctx := context.Background()
-	st := newMemStore()
+	fake := opfake.New()
+	st := fake.Router()
 	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
 	svc := certs.NewService(st, nil, func() time.Time { return now })
 
@@ -286,11 +298,9 @@ func TestCAErrorsPreserveState(t *testing.T) {
 
 	// Seed edge-case bad issuers.
 	emptyPassRef := "op://infra/empty-pass"
-	st.issuers[emptyPassRef] = &store.IssuerBundle{
-		ChainPEM: st.issuers[rootRef].ChainPEM,
-		KeyPEM:   st.issuers[rootRef].KeyPEM,
-		Password: nil,
-	}
+	root := getIssuer(t, st, rootRef)
+	seedIssuer(t, st, emptyPassRef, &store.IssuerBundle{ChainPEM: root.ChainPEM, KeyPEM: root.KeyPEM, Password: []byte("pw")})
+	fake.Item("infra", "empty-pass").Fields[0].Value = ""
 	plainKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -300,13 +310,9 @@ func TestCAErrorsPreserveState(t *testing.T) {
 		t.Fatal(err)
 	}
 	unencRef := "op://infra/unenc"
-	st.issuers[unencRef] = &store.IssuerBundle{
-		ChainPEM: st.issuers[rootRef].ChainPEM,
-		KeyPEM:   pem.EncodeToMemory(plainBlk),
-		Password: []byte("pw"),
-	}
+	seedIssuer(t, st, unencRef, &store.IssuerBundle{ChainPEM: root.ChainPEM, KeyPEM: pem.EncodeToMemory(plainBlk), Password: []byte("pw")})
 
-	initialCount := len(st.issuers)
+	initialCount := fake.Len()
 
 	// Non-op:// refs
 	if _, err := svc.InitRootCA(ctx, certs.InitRootCARequest{CN: "r", OutRef: "/tmp/root"}); err == nil {
@@ -371,8 +377,8 @@ func TestCAErrorsPreserveState(t *testing.T) {
 		t.Fatal("expected error for unencrypted key")
 	}
 
-	if len(st.issuers) != initialCount {
-		t.Fatalf("store was mutated on error: had %d items, now %d", initialCount, len(st.issuers))
+	if fake.Len() != initialCount {
+		t.Fatalf("store was mutated on error: had %d items, now %d", initialCount, fake.Len())
 	}
 
 	// Linux trust file exists with different content: no overwrite and no command run.
